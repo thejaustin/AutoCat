@@ -339,7 +339,10 @@ private fun TaskSwitcherScreen(
                             Spacer(modifier = Modifier.height(16.dp))
                             FilledTonalButton(
                                 onClick = clearAll,
-                                shapes = ButtonDefaults.shapes(CircleShape, CircleShape),
+                                shapes = ButtonDefaults.shapes(
+                                    shape = CircleShape,
+                                    pressedShape = RoundedCornerShape(12.dp),
+                                ),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 modifier = Modifier.width(180.dp).height(40.dp),
                             ) {
@@ -613,7 +616,10 @@ private fun TaskGrid(
         val clearAllPill: @Composable (Modifier) -> Unit = { m ->
             FilledTonalButton(
                 onClick = onClearAll,
-                shapes = ButtonDefaults.shapes(CircleShape, CircleShape),
+                shapes = ButtonDefaults.shapes(
+                    shape = CircleShape,
+                    pressedShape = RoundedCornerShape(12.dp),
+                ),
                 modifier = m.height(40.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             ) {
