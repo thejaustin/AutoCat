@@ -2,6 +2,7 @@ package app.lawnchair.categorization
 
 import android.content.Context
 import android.util.Log
+import app.lawnchair.categorization.llm.ConfidenceCalibrator
 import app.lawnchair.data.tab.TabDatabase
 import app.lawnchair.data.tab.entities.ModelAccuracyStats
 import app.lawnchair.preferences.PreferenceManager
@@ -75,10 +76,17 @@ class AdaptiveModelSelector(private val context: Context) {
                 return null
             }
 
-            // Find the best performing model
+            // Refresh empirical confidence calibration from live accuracy telemetry
+            ConfidenceCalibrator.updateFromStats(stats)
+
+            // Score combines accuracy with a gentle latency penalty (up to -3 pts for >=10s calls)
+            // so a fast model wins ties against a much slower model of near-identical accuracy.
             val bestModel = stats
                 .filter { it.total >= minSamples && it.accuracy >= MIN_ACCURACY_THRESHOLD }
-                .maxByOrNull { it.accuracy }
+                .maxByOrNull { stat ->
+                    val latencyPenalty = ((stat.avgLatencyMs ?: 0f) / 10_000f).coerceIn(0f, 1f) * 3f
+                    stat.accuracy - latencyPenalty
+                }
 
             if (bestModel != null) {
                 Log.i(

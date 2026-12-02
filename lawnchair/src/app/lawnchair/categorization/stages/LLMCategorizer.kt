@@ -225,9 +225,11 @@ class LLMCategorizer(
                 // Record success with circuit breaker
                 circuitBreaker.recordSuccess(provider.name)
 
+                val currentModelId = provider.getCurrentModel()?.id
                 val calibratedConfidence = ConfidenceCalibrator.calibrate(
                     result.confidence,
                     provider.name,
+                    currentModelId,
                 )
 
                 // Only accept if calibrated confidence is above threshold
@@ -239,16 +241,19 @@ class LLMCategorizer(
                     continue
                 }
 
-                // Save to database
+                // Save to database with telemetry for AccuracyTracker / empirical calibration
                 val appTab = AppTab(
                     packageName = appInfo.packageName,
                     tabName = result.tabName,
-                    confidence = calibratedConfidence, // Use calibrated confidence
+                    confidence = calibratedConfidence,
                     source = AppTab.SOURCE_LLM,
                     isUserOverride = false,
                     reasoning = result.reasoning,
                     provider = provider.name,
-                    model = provider.getCurrentModel()?.id,
+                    model = currentModelId,
+                    lastLatencyMs = result.latencyMs,
+                    lastPromptTokens = result.promptTokens,
+                    lastCompletionTokens = result.completionTokens,
                 )
 
                 categoryDao.insertAppCategory(appTab)
@@ -504,7 +509,8 @@ class LLMCategorizer(
                     apiResults.forEach { (packageName, result) ->
                         val calibratedConfidence = ConfidenceCalibrator.calibrate(
                             result.confidence,
-                            providerName!!, // Assert non-null here
+                            providerName!!,
+                            modelId,
                         )
                         if (calibratedConfidence >= MIN_CONFIDENCE) {
                             val appTab = AppTab(
@@ -516,6 +522,9 @@ class LLMCategorizer(
                                 reasoning = result.reasoning,
                                 provider = providerName,
                                 model = modelId,
+                                lastLatencyMs = result.latencyMs,
+                                lastPromptTokens = result.promptTokens,
+                                lastCompletionTokens = result.completionTokens,
                             )
                             categoryDao.insertAppCategory(appTab)
                             categorizedCount++

@@ -77,9 +77,11 @@ import androidx.compose.ui.unit.dp
 import app.lawnchair.categorization.AccuracyTracker
 import app.lawnchair.categorization.AutoCatAppProvider
 import app.lawnchair.categorization.CategoryFolderSyncService
+import app.lawnchair.categorization.learning.UserCorrectionLearner
 import app.lawnchair.data.tab.TabDatabase
 import app.lawnchair.data.tab.entities.AppTab
 import app.lawnchair.data.tab.entities.CustomTab
+import app.lawnchair.data.tab.entities.UserOrganizationEvent
 import app.lawnchair.ui.preferences.LocalIsExpandedScreen
 import app.lawnchair.ui.preferences.components.layout.PreferenceLazyColumn
 import app.lawnchair.ui.preferences.components.layout.PreferenceScaffold
@@ -413,12 +415,18 @@ fun AppCategorizationListPreferences(
                 onSave = { newTabName, newSubCategory ->
                     scope.launch(Dispatchers.IO) {
                         try {
-                            // Track accuracy if user changed the category
+                            // Track accuracy & local organization learning if user changed the category
                             if (app.tabName != newTabName) {
                                 accuracyTracker?.recordUserCorrection(
                                     packageName = app.packageName,
                                     oldCategory = app.tabName,
                                     newCategory = newTabName,
+                                )
+                                UserCorrectionLearner.getInstance(context, tabDao).recordFolderMove(
+                                    packageName = app.packageName,
+                                    targetFolder = newTabName,
+                                    surface = UserOrganizationEvent.SURFACE_SETTINGS_OVERRIDE,
+                                    skipAccuracyTracker = true,
                                 )
                             }
 

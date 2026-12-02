@@ -2,6 +2,7 @@ package app.lawnchair.categorization.stages
 
 import android.content.Context
 import android.util.Log
+import app.lawnchair.categorization.learning.UserCorrectionLearner
 import app.lawnchair.categorization.llm.LLMLogger
 import app.lawnchair.data.apps.AppInfo
 import app.lawnchair.data.tab.TabDao
@@ -38,6 +39,7 @@ class MLCategorizer(
     private val categoryDao: TabDao,
 ) : AutoCloseable {
     private val lock = Any()
+    private val personalLearner by lazy { UserCorrectionLearner.getInstance(context, categoryDao) }
     private var loadedInterpreter: Interpreter? = null
     private var loadAttempted = false
     private var closed = false
@@ -111,6 +113,23 @@ class MLCategorizer(
 
         val appTabs = apps.mapNotNull { app ->
             currentCoroutineContext().ensureActive()
+            val personal = personalLearner.predictLocally(
+                appName = app.label,
+                packageName = app.packageName,
+                availableTabs = tabNames,
+                androidCategory = app.category ?: -1,
+            )
+            if (personal != null) {
+                count++
+                return@mapNotNull AppTab(
+                    packageName = app.packageName,
+                    tabName = personal.tabName,
+                    confidence = personal.confidence,
+                    source = AppTab.SOURCE_ML,
+                    isUserOverride = false,
+                    reasoning = personal.reason,
+                )
+            }
             val tabName = classify(app, tabNames) ?: return@mapNotNull null
             count++
             AppTab(
@@ -134,6 +153,25 @@ class MLCategorizer(
         if (customTabs.isEmpty()) return@withContext false
 
         val tabNames = customTabs.map { it.name }
+        val personal = personalLearner.predictLocally(
+            appName = appInfo.label,
+            packageName = appInfo.packageName,
+            availableTabs = tabNames,
+            androidCategory = appInfo.category ?: -1,
+        )
+        if (personal != null) {
+            categoryDao.insertAppCategory(
+                AppTab(
+                    packageName = appInfo.packageName,
+                    tabName = personal.tabName,
+                    confidence = personal.confidence,
+                    source = AppTab.SOURCE_ML,
+                    isUserOverride = false,
+                    reasoning = personal.reason,
+                ),
+            )
+            return@withContext true
+        }
         val usesModel = interpreter() != null
         val tabName = classify(appInfo, tabNames) ?: return@withContext false
 

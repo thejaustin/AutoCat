@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.lawnchair.categorization.AccuracyTracker
 import app.lawnchair.categorization.AdaptiveModelSelector
 import app.lawnchair.categorization.CategorizationManager
+import app.lawnchair.categorization.learning.TrainingContributionExporter
 import app.lawnchair.categorization.llm.ClaudeProvider
 import app.lawnchair.categorization.llm.GoogleAIProvider
 import app.lawnchair.categorization.llm.LLMLogger
@@ -77,6 +78,7 @@ import app.lawnchair.categorization.local.LocalModelInfo
 import app.lawnchair.categorization.local.LocalModelRegistry
 import app.lawnchair.categorization.local.LocalModelStore
 import app.lawnchair.categorization.local.LocalModelType
+import app.lawnchair.data.tab.TabDatabase
 import app.lawnchair.data.tab.entities.ModelAccuracyStats
 import app.lawnchair.preferences.getAdapter
 import app.lawnchair.preferences.preferenceManager
@@ -106,10 +108,13 @@ fun LLMSettingsPreferences(
     var accuracyTracker by remember { mutableStateOf<AccuracyTracker?>(null) }
     var accuracyStats by remember { mutableStateOf<List<ModelAccuracyStats>>(emptyList()) }
     var autoSelectedProvider by remember { mutableStateOf<String?>(null) }
+    var learnedMoveCount by remember { mutableIntStateOf(0) }
+    var trainingExportMessage by remember { mutableStateOf<String?>(null) }
 
     // Track selected provider locally for UI logic
     val selectedProvider by prefs.llmProviderPreference.getAdapter()
     val isAutoSelect by prefs.llmAutoSelectBestModel.getAdapter()
+    val allowModelTraining by prefs.autoCatAllowModelTraining.getAdapter()
     var showAllProviders by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
 
@@ -121,6 +126,7 @@ fun LLMSettingsPreferences(
                 accuracyStats = accuracyTracker!!.getAccuracyStats(daysBack = 30)
                 val selector = AdaptiveModelSelector(context)
                 autoSelectedProvider = selector.getBestProvider()
+                learnedMoveCount = TabDatabase.getInstance(context).userOrganizationDao().getTotalCount()
             } catch (e: Exception) {
                 android.util.Log.e("LLMSettings", "Error initializing: ${e.message}", e)
             }
@@ -411,6 +417,55 @@ fun LLMSettingsPreferences(
                 }
             }
 
+            // ===== PERSONAL LEARNING & OPT-IN TRAINING =====
+            item {
+                PreferenceGroup(heading = "Personal Learning & Training") {
+                    SwitchPreference(
+                        adapter = prefs.autoCatLearnFromFolderMoves.getAdapter(),
+                        label = "Learn from Folder Moves",
+                        description = if (learnedMoveCount > 0) {
+                            "Locally adapts to your custom folders and icon moves ($learnedMoveCount learned)."
+                        } else {
+                            "Locally adapts to your custom folders and icon moves on-device."
+                        },
+                    )
+
+                    SwitchPreference(
+                        adapter = prefs.autoCatAllowModelTraining.getAdapter(),
+                        label = "Allow Anonymized Model Training",
+                        description = "Opt in to share anonymous app-to-category corrections to improve AutoCat's models. Never includes device IDs or full app lists.",
+                    )
+
+                    AnimatedVisibility(visible = allowModelTraining) {
+                        Column {
+                            SwitchPreference(
+                                adapter = prefs.autoCatAllowCustomOrgTraining.getAdapter(),
+                                label = "Include Custom Folder Groupings",
+                                description = "Share anonymous co-grouped app pairs only. Personal folder names stay strictly on-device.",
+                            )
+
+                            ClickablePreference(
+                                label = "Export Anonymized Training Batch",
+                                subtitle = trainingExportMessage
+                                    ?: "Write a local JSON preview of pending opt-in contributions to app storage",
+                                onClick = {
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val exporter = TrainingContributionExporter(context)
+                                        val result = exporter.exportToLocalFile(markAsExported = false)
+                                        trainingExportMessage = if (result != null) {
+                                            "Exported ${result.canonicalCorrectionCount} corrections & " +
+                                                "${result.coOccurrenceClusterCount} clusters -> ${result.outputFile?.name}"
+                                        } else {
+                                            "No pending organization events to export yet"
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             // ===== ACCURACY STATS =====
             if (accuracyStats.isNotEmpty()) {
                 item {
@@ -543,7 +598,11 @@ fun CompactAccuracyCard(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "${stats.total} categorizations",
+                        text = buildString {
+                            append("${stats.total} categorizations")
+                            stats.avgLatencyMs?.let { append(" • ${it.toInt()}ms avg") }
+                            stats.totalTokens?.takeIf { it > 0 }?.let { append(" • $it tok") }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

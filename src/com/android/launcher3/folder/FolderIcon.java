@@ -50,6 +50,8 @@ import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import app.lawnchair.categorization.learning.UserCorrectionLearner;
+
 import com.android.app.animation.Interpolators;
 import com.android.launcher3.Alarm;
 import com.android.launcher3.BubbleTextView;
@@ -493,6 +495,12 @@ public class FolderIcon extends FrameLayout implements FloatingIconViewCompanion
                 itemReturnedOnFailedDrop ? item.rank : mInfo.getContents().size(),
                 itemReturnedOnFailedDrop
         );
+        if (!itemReturnedOnFailedDrop && item.getTargetComponent() != null) {
+            UserCorrectionLearner.recordHomeFolderDropAsync(
+                    getContext(),
+                    item.getTargetComponent().getPackageName(),
+                    mInfo.title);
+        }
     }
 
     /** Keep the notification dot up to date with the sum of all the content's dots. */

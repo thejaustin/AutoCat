@@ -4,9 +4,13 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.lawnchair.categorization.learning.UserCorrectionLearner
 import app.lawnchair.data.folder.FolderEntry
 import app.lawnchair.data.folder.service.FolderService
+import app.lawnchair.data.tab.TabDatabase
+import app.lawnchair.data.tab.entities.UserOrganizationEvent
 import app.lawnchair.preferences2.ReloadHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -59,9 +63,35 @@ class FolderViewModel(
     }
 
     fun updateFolderItems(id: Int, title: String, componentKeys: List<String>) {
+        val previousPackages = folders.value
+            ?.find { it.id == id }
+            ?.itemComponentKeys
+            ?.map { it.substringBefore("/") }
+            ?.toSet()
+            ?: emptySet()
+        val addedPackages = componentKeys
+            .map { it.substringBefore("/") }
+            .filter { it.isNotBlank() && it !in previousPackages }
+            .distinct()
+
         viewModelScope.launch {
             repository.updateFolderWithItems(id, title, componentKeys)
             reloadHelper.reloadGrid()
+
+            if (addedPackages.isNotEmpty() && title.isNotBlank()) {
+                launch(Dispatchers.IO) {
+                    val appCtx = getApplication<Application>()
+                    val dao = TabDatabase.getInstance(appCtx).categoryDao()
+                    val learner = UserCorrectionLearner.getInstance(appCtx, dao)
+                    addedPackages.forEach { pkg ->
+                        learner.recordFolderMove(
+                            packageName = pkg,
+                            targetFolder = title,
+                            surface = UserOrganizationEvent.SURFACE_DRAWER_FOLDER,
+                        )
+                    }
+                }
+            }
         }
     }
 

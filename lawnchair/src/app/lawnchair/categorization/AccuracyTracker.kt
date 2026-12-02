@@ -66,7 +66,7 @@ class AccuracyTracker(private val context: Context) {
                     return@launch
                 }
 
-                // Record that the model was WRONG
+                // Record that the model was WRONG (carrying forward inference telemetry)
                 val accuracy = ModelAccuracy(
                     provider = original.provider,
                     model = original.model,
@@ -75,6 +75,9 @@ class AccuracyTracker(private val context: Context) {
                     confidence = original.confidence,
                     timestamp = System.currentTimeMillis(),
                     packageName = packageName,
+                    latencyMs = original.lastLatencyMs,
+                    promptTokens = original.lastPromptTokens,
+                    completionTokens = original.lastCompletionTokens,
                 )
 
                 accuracyDao.insert(accuracy)
@@ -125,7 +128,7 @@ class AccuracyTracker(private val context: Context) {
                     return@launch
                 }
 
-                // Record that the model was CORRECT (user kept it)
+                // Record that the model was CORRECT (user kept it, with inference telemetry)
                 val accuracy = ModelAccuracy(
                     provider = category.provider,
                     model = category.model,
@@ -134,6 +137,9 @@ class AccuracyTracker(private val context: Context) {
                     confidence = category.confidence,
                     timestamp = System.currentTimeMillis(),
                     packageName = packageName,
+                    latencyMs = category.lastLatencyMs,
+                    promptTokens = category.lastPromptTokens,
+                    completionTokens = category.lastCompletionTokens,
                 )
 
                 accuracyDao.insert(accuracy)

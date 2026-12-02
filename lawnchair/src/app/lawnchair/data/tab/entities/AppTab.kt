@@ -50,6 +50,15 @@ data class AppTab(
 
     @ColumnInfo(name = "llm_model")
     val model: String? = null,
+
+    @ColumnInfo(name = "last_latency_ms")
+    val lastLatencyMs: Long? = null,
+
+    @ColumnInfo(name = "last_prompt_tokens")
+    val lastPromptTokens: Int? = null,
+
+    @ColumnInfo(name = "last_completion_tokens")
+    val lastCompletionTokens: Int? = null,
 ) {
     companion object {
         const val SOURCE_BUILT_IN = "built-in"

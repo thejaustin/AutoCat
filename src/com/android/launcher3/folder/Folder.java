@@ -53,6 +53,8 @@ import android.os.Looper;
 import android.text.InputType;
 import android.text.Selection;
 import android.text.TextUtils;
+
+import app.lawnchair.categorization.learning.UserCorrectionLearner;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.util.Pair;
@@ -1709,6 +1711,12 @@ public class Folder extends AbstractFloatingView implements ClipPathView, DragSo
                 // before creating the view, so that the ItemInfo is updated appropriately.
                 mActivityContext.getModelWriter().addOrMoveItemInDatabase(
                         si, mInfo.id, 0, si.cellX, si.cellY);
+                if (si.getTargetComponent() != null) {
+                    UserCorrectionLearner.recordHomeFolderDropAsync(
+                            getContext(),
+                            si.getTargetComponent().getPackageName(),
+                            mInfo.title);
+                }
                 mIsExternalDrag = false;
             } else {
                 currentDragView = mCurrentDragView;
