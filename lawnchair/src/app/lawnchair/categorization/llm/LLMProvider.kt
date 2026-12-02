@@ -3,14 +3,20 @@ package app.lawnchair.categorization.llm
 /**
  * Represents the result of an LLM categorization request.
  *
- * @property category The suggested category name
+ * @property tabName The suggested category/tab name
  * @property confidence Confidence score (0.0 to 1.0)
  * @property reasoning Brief explanation of why this category was chosen
+ * @property latencyMs Optional end-to-end inference latency in milliseconds
+ * @property promptTokens Optional prompt/input token count reported by provider
+ * @property completionTokens Optional completion/output token count reported by provider
  */
 data class CategorizationResult(
     val tabName: String,
     val confidence: Float,
     val reasoning: String?,
+    val latencyMs: Long? = null,
+    val promptTokens: Int? = null,
+    val completionTokens: Int? = null,
 )
 
 /**

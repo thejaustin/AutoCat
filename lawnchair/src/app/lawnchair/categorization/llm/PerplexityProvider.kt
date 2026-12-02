@@ -1,7 +1,8 @@
 package app.lawnchair.categorization.llm
 
 import android.content.Context
-import app.lawnchair.preferences.PreferenceManager
+import app.lawnchair.categorization.learning.UserCorrectionLearner
+import app.lawnchair.data.tab.TabDatabase
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,13 +11,15 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * Perplexity LLM provider implementation.
  *
- * Uses the Perplexity API for app categorization.
+ * Uses the Perplexity Agent API (`POST https://api.perplexity.ai/v1/agent`) with
+ * declarative [ModelParameters], shared [CategorizationPrompts], per-user organization hints,
+ * and token/latency telemetry.
+ *
  * API Docs: https://docs.perplexity.ai/
  */
 class PerplexityProvider(
@@ -37,68 +40,27 @@ class PerplexityProvider(
     }
 
     private val effectiveApiKey: String
-        get() {
-            // Priority: constructor param > user preference > environment variable
-            val userKey = apiKey ?: PreferenceManager.getInstance(context).llmPerplexityKey.get()
-            val envKey = System.getenv("PERPLEXITY_API_KEY") ?: ""
-            val finalKey = when {
-                !userKey.isNullOrEmpty() -> userKey
-                envKey.isNotEmpty() -> envKey
-                else -> ""
-            }
-            android.util.Log.d(
-                TAG,
-                "Perplexity API key status: ${if (finalKey.isEmpty()) {
-                    "NOT SET"
-                } else {
-                    "SET (length: ${finalKey.length}, source: ${
-                        when {
-                            !userKey.isNullOrEmpty() -> "user pref"
-                            envKey.isNotEmpty() -> "env var"
-                            else -> "none"
-                        }
-                    })"
-                }}",
-            )
-            return finalKey
-        }
+        get() = LLMProviderUtils.resolveApiKey(
+            constructorKey = apiKey,
+            context = context,
+            prefKeyGetter = { it.llmPerplexityKey.get() },
+            envVarName = "PERPLEXITY_API_KEY",
+            tag = TAG,
+            providerName = "Perplexity",
+        )
 
-    /**
-     * Gets the effective model to use, with fallback handling
-     */
     private val effectiveModel: String
         get() {
-            // Try to get user's preferred model from preferences
-            val prefs = PreferenceManager.getInstance(context)
-            val preferredModel = try {
-                prefs.llmPerplexityModel.get()
-            } catch (e: Exception) {
-                // Preference might not exist yet
-                android.util.Log.w(TAG, "Could not read llmPerplexityModel preference: ${e.message}")
-                null
-            }
-
-            // Check if preferred model is available
-            val model = if (!preferredModel.isNullOrEmpty() &&
-                ModelRegistry.isModelAvailable("perplexity", preferredModel)
-            ) {
-                preferredModel
-            } else {
-                // Fall back to registry's recommended model
-                val fallback = ModelRegistry.getFallbackModel("perplexity", preferredModel ?: "")
-                fallback?.id ?: DEFAULT_MODEL
-            }
-
-            android.util.Log.d(TAG, "Using model: $model")
-            return model
+            val resolved = LLMProviderUtils.resolveModel(
+                context = context,
+                providerId = "perplexity",
+                prefModelGetter = { it.llmPerplexityModel.get() },
+                defaultModel = DEFAULT_MODEL,
+                tag = TAG,
+            )
+            return normalizeLegacyModelId(resolved)
         }
 
-    /**
-     * Shared OkHttp client with connection pooling for efficient HTTP requests.
-     * - Connection pool: 5 connections kept alive for 5 minutes
-     * - Reduces TCP handshake overhead on repeated API calls
-     * - 40-60% reduction in API latency compared to HttpURLConnection
-     */
     private val httpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
@@ -108,6 +70,11 @@ class PerplexityProvider(
             .build()
     }
 
+    private suspend fun loadUserHints(): String = runCatching {
+        val dao = TabDatabase.getInstance(context).categoryDao()
+        UserCorrectionLearner.getInstance(context, dao).generateLLMHintText()
+    }.getOrDefault("")
+
     override suspend fun isAvailable(): Boolean {
         val available = effectiveApiKey.isNotEmpty()
         android.util.Log.d(TAG, "Perplexity provider available: $available")
@@ -116,7 +83,6 @@ class PerplexityProvider(
 
     override suspend fun testConnection(): TestResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
-
         try {
             LLMLogger.logInfo(
                 provider = name,
@@ -125,17 +91,11 @@ class PerplexityProvider(
                 details = mapOf("model" to effectiveModel),
             )
 
-            // Make a minimal API call to test connectivity
-            val testPrompt = "Respond with 'OK'"
-            val response = callPerplexityAPIWithFallback(testPrompt)
-
+            val response = callPerplexityAPIWithFallback("Respond with 'OK'")
             val latency = System.currentTimeMillis() - startTime
+            val outputText = extractAgentOutputText(response)
 
-            // Parse to validate response format
-            val jsonResponse = JSONObject(response)
-            val choices = jsonResponse.optJSONArray("choices")
-
-            if (choices != null && choices.length() > 0) {
+            if (outputText.isNotBlank()) {
                 LLMLogger.logInfo(
                     provider = name,
                     operation = "TEST_CONNECTION",
@@ -145,7 +105,6 @@ class PerplexityProvider(
                         "model" to effectiveModel,
                     ),
                 )
-
                 TestResult(
                     success = true,
                     message = "Successfully connected to Perplexity",
@@ -159,7 +118,6 @@ class PerplexityProvider(
                     operation = "TEST_CONNECTION",
                     message = errorMsg,
                 )
-
                 TestResult(
                     success = false,
                     message = errorMsg,
@@ -168,14 +126,12 @@ class PerplexityProvider(
             }
         } catch (e: Exception) {
             val latency = System.currentTimeMillis() - startTime
-
             LLMLogger.logError(
                 provider = name,
                 operation = "TEST_CONNECTION",
                 error = e,
                 context = mapOf("latencyMs" to latency),
             )
-
             TestResult(
                 success = false,
                 message = "Connection test failed: ${e.message}",
@@ -187,7 +143,15 @@ class PerplexityProvider(
 
     companion object {
         private const val TAG = "PerplexityProvider"
-        private const val DEFAULT_MODEL = "sonar" // Updated to 2025 API model names
+        private const val DEFAULT_MODEL = "perplexity/sonar"
+        private const val AGENT_ENDPOINT = "https://api.perplexity.ai/v1/agent"
+
+        private fun normalizeLegacyModelId(modelId: String): String = when (modelId) {
+            "sonar" -> "perplexity/sonar"
+            "sonar-pro" -> "perplexity/sonar-pro"
+            "sonar-reasoning" -> "perplexity/sonar-reasoning-pro"
+            else -> modelId
+        }
     }
 
     override suspend fun categorizeApp(
@@ -207,9 +171,18 @@ class PerplexityProvider(
                 ),
             )
 
-            val prompt = buildPrompt(appName, appPackage, appDescription, availableTabs)
+            val prompt = CategorizationPrompts.buildSingleAppPrompt(
+                appName = appName,
+                appPackage = appPackage,
+                appDescription = appDescription,
+                availableTabs = availableTabs,
+                userHints = loadUserHints(),
+                languageInstruction = LLMProviderUtils.getLanguageInstruction(context),
+            )
+            val startTime = System.currentTimeMillis()
             val response = callPerplexityAPIWithFallback(prompt)
-            val result = parseResponse(response, availableTabs)
+            val latencyMs = System.currentTimeMillis() - startTime
+            val result = parseResponse(response, availableTabs, latencyMs)
 
             LLMLogger.logInfo(
                 provider = name,
@@ -219,6 +192,7 @@ class PerplexityProvider(
                     "package" to appPackage,
                     "tabName" to result.tabName,
                     "confidence" to result.confidence,
+                    "latencyMs" to latencyMs,
                 ),
             )
 
@@ -252,9 +226,16 @@ class PerplexityProvider(
                 ),
             )
 
-            val prompt = buildBatchPrompt(apps, availableTabs)
+            val prompt = CategorizationPrompts.buildBatchPrompt(
+                apps = apps,
+                availableTabs = availableTabs,
+                userHints = loadUserHints(),
+                languageInstruction = LLMProviderUtils.getLanguageInstruction(context),
+            )
+            val startTime = System.currentTimeMillis()
             val response = callPerplexityAPIWithFallback(prompt)
-            val results = parseBatchResponse(response, apps, availableTabs)
+            val latencyMs = System.currentTimeMillis() - startTime
+            val results = parseBatchResponse(response, availableTabs, latencyMs)
 
             LLMLogger.logInfo(
                 provider = name,
@@ -263,6 +244,7 @@ class PerplexityProvider(
                 details = mapOf(
                     "requestedApps" to apps.size,
                     "successfulApps" to results.size,
+                    "latencyMs" to latencyMs,
                 ),
             )
 
@@ -278,7 +260,6 @@ class PerplexityProvider(
                 ),
             )
 
-            // Fallback to sequential categorization
             val results = mutableMapOf<String, CategorizationResult>()
             apps.forEach { app ->
                 try {
@@ -289,11 +270,11 @@ class PerplexityProvider(
                         availableTabs = availableTabs,
                     )
                     results[app.packageName] = result
-                } catch (e: Exception) {
+                } catch (ex: Exception) {
                     LLMLogger.logError(
                         provider = name,
                         operation = "CATEGORIZE_BATCH_FALLBACK",
-                        error = e,
+                        error = ex,
                         context = mapOf(
                             "package" to app.packageName,
                             "appName" to app.appName,
@@ -322,17 +303,21 @@ class PerplexityProvider(
                 ),
             )
 
-            val prompt = buildSuggestionPrompt(installedApps, existingTabs, maxSuggestions)
+            val prompt = CategorizationPrompts.buildSuggestionPrompt(
+                installedApps = installedApps,
+                existingTabs = existingTabs,
+                maxSuggestions = maxSuggestions,
+                userHints = loadUserHints(),
+                languageInstruction = LLMProviderUtils.getLanguageInstruction(context),
+            )
             val response = callPerplexityAPIWithFallback(prompt)
-            val suggestions = parseSuggestionResponse(response)
+            val suggestions = CategorizationPrompts.parseSuggestionResults(extractAgentOutputText(response))
 
             LLMLogger.logInfo(
                 provider = name,
                 operation = "SUGGEST_CATEGORIES",
                 message = "Successfully generated ${suggestions.size} category suggestions",
-                details = mapOf(
-                    "suggestionsCount" to suggestions.size,
-                ),
+                details = mapOf("suggestionsCount" to suggestions.size),
             )
 
             suggestions
@@ -343,6 +328,7 @@ class PerplexityProvider(
                 error = e,
                 context = mapOf(
                     "appsCount" to installedApps.size,
+                    "maxSuggestions" to maxSuggestions,
                 ),
             )
             throw LLMException("Perplexity category suggestion failed: ${e.message}", e)
@@ -359,27 +345,32 @@ class PerplexityProvider(
                 operation = "SUGGEST_FOLDERS",
                 message = "Suggesting folders for ${apps.size} apps in '$tabName' tab",
                 details = mapOf(
-                    "appsCount" to apps.size,
                     "tabName" to tabName,
+                    "appsCount" to apps.size,
                     "model" to effectiveModel,
                 ),
             )
 
-            val prompt = buildFolderSuggestionPrompt(tabName, apps)
+            val prompt = CategorizationPrompts.buildFolderSuggestionPrompt(
+                tabName = tabName,
+                apps = apps,
+                userHints = loadUserHints(),
+                languageInstruction = LLMProviderUtils.getLanguageInstruction(context),
+            )
             val response = callPerplexityAPIWithFallback(prompt)
-            val suggestions = parseFolderSuggestionResponse(response)
+            val folders = CategorizationPrompts.parseFolderSuggestionResults(extractAgentOutputText(response))
 
             LLMLogger.logInfo(
                 provider = name,
                 operation = "SUGGEST_FOLDERS",
-                message = "Successfully generated ${suggestions.size} folder suggestions",
+                message = "Successfully generated ${folders.size} folder suggestions",
                 details = mapOf(
-                    "foldersCount" to suggestions.size,
                     "tabName" to tabName,
+                    "foldersCount" to folders.size,
                 ),
             )
 
-            suggestions
+            folders
         } catch (e: Exception) {
             LLMLogger.logError(
                 provider = name,
@@ -402,15 +393,8 @@ class PerplexityProvider(
         }
     }
 
-    /**
-     * Calls Perplexity API with automatic model fallback.
-     * Tries the preferred model first, then falls back to other available models if it fails.
-     */
     private fun callPerplexityAPIWithFallback(prompt: String): String {
-        // Get list of available models for this provider
-        val availableModels = ModelRegistry.getAvailableModels("perplexity")
-
-        // Start with the effective (preferred) model
+        val availableModels = ModelRegistry.getConcreteAvailableModels("perplexity")
         val modelsToTry = listOf(effectiveModel) +
             availableModels.map { it.id }.filter { it != effectiveModel }
 
@@ -419,10 +403,8 @@ class PerplexityProvider(
         for ((index, model) in modelsToTry.withIndex()) {
             try {
                 android.util.Log.d(TAG, "Attempting API call with model: $model (attempt ${index + 1}/${modelsToTry.size})")
-
                 val response = callPerplexityAPI(prompt, model)
 
-                // If we succeeded with a non-preferred model, log it
                 if (model != effectiveModel) {
                     LLMLogger.logWarning(
                         provider = name,
@@ -439,15 +421,11 @@ class PerplexityProvider(
                 return response
             } catch (e: Exception) {
                 lastException = e
-
-                // Check if error is model-specific (not found, deprecated, etc.)
                 val errorMessage = e.message ?: ""
                 val isModelSpecificError = errorMessage.contains("model", ignoreCase = true) ||
                     errorMessage.contains("not found", ignoreCase = true) ||
                     errorMessage.contains("deprecated", ignoreCase = true) ||
-                    errorMessage.contains("unavailable", ignoreCase = true) ||
-                    errorMessage.contains("invalid_model", ignoreCase = true) ||
-                    errorMessage.contains("Invalid model", ignoreCase = true)
+                    errorMessage.contains("unavailable", ignoreCase = true)
 
                 if (isModelSpecificError && index < modelsToTry.size - 1) {
                     LLMLogger.logWarning(
@@ -462,13 +440,11 @@ class PerplexityProvider(
                     )
                     continue
                 } else if (!isModelSpecificError) {
-                    // Non-model errors (auth, network, etc.) should fail immediately
                     throw e
                 }
             }
         }
 
-        // All models failed
         LLMLogger.logError(
             provider = name,
             operation = "MODEL_FALLBACK",
@@ -485,251 +461,31 @@ class PerplexityProvider(
         )
     }
 
-    /**
-     * Sanitizes user input to prevent prompt injection attacks.
-     * Removes control characters, limits length, and escapes special characters.
-     */
-    private fun sanitizeInput(text: String): String {
-        return text
-            .replace("\"", "\\\"") // Escape quotes
-            .replace("\n", " ") // Remove newlines
-            .replace("\r", " ") // Remove carriage returns
-            .replace("\t", " ") // Remove tabs
-            .take(200) // Limit length to prevent token overflow
-            .trim()
-    }
-
-    /**
-     * Fixes common JSON formatting issues that LLMs sometimes produce.
-     * Specifically handles missing commas between array/object elements.
-     */
-    private fun fixMalformedJson(json: String): String {
-        var fixed = json
-
-        // Fix missing commas between objects in arrays
-        // Pattern: }[\s\n]*{ should be },{
-        fixed = fixed.replace(Regex("}\\s*\\{"), "},{")
-
-        // Fix missing commas between arrays
-        // Pattern: ][\s\n]*[ should be ],[
-        fixed = fixed.replace(Regex("]\\s*\\["), "],[")
-
-        // Fix missing commas after closing braces before new properties
-        // Pattern: }[\s\n]*"property" should be },"property"
-        fixed = fixed.replace(Regex("}\\s*\""), "},\"")
-
-        // Fix missing commas after closing brackets before new properties
-        // Pattern: ][\s\n]*"property" should be ],"property"
-        fixed = fixed.replace(Regex("]\\s*\""), "],\"")
-
-        return fixed
-    }
-
-    private fun buildPrompt(
-        appName: String,
-        appPackage: String,
-        appDescription: String?,
-        availableTabs: List<String>,
-    ): String {
-        // Sanitize all user-controlled inputs
-        val safeAppName = sanitizeInput(appName)
-        val safeAppPackage = sanitizeInput(appPackage)
-        val safeDescription = appDescription?.let { sanitizeInput(it) }
-
-        val descriptionText = safeDescription?.let { "\nDescription: $it" } ?: ""
-
-        return """
-You are an expert at categorizing Android apps. Given an app's information, choose the BEST matching category from the provided list.
-
-App Name: $safeAppName
-Package: $safeAppPackage$descriptionText
-
-Available Categories:
-${availableTabs.joinToString("\n") { "- $it" }}
-
-Instructions:
-1. Analyze the app's name, package, and description carefully
-2. Choose the MOST SPECIFIC and appropriate category from the list above
-3. Prefer narrower, more specific categories over broad parent categories
-   - Example: "Notes" is better than "Productivity" for note-taking apps
-   - Example: "Finance" is better than "Utilities" for banking apps
-4. Provide a confidence score (0.0 to 1.0)
-5. Give a brief 1-sentence reason for your choice
-
-Respond ONLY in this JSON format:
-{
-  "category": "category name",
-  "confidence": 0.85,
-  "reasoning": "brief explanation"
-}
-        """.trimIndent()
-    }
-
-    private fun buildSuggestionPrompt(
-        installedApps: List<String>,
-        existingTabs: List<String>,
-        maxSuggestions: Int,
-    ): String {
-        val appSample = installedApps.take(50).joinToString("\n") { "- $it" }
-        val existingText = if (existingTabs.isNotEmpty()) {
-            "\n\nExisting Categories (do NOT suggest these):\n${existingTabs.joinToString("\n") { "- $it" }}"
-        } else {
-            ""
-        }
-
-        return """
-You are an expert at organizing Android apps. Analyze this list of installed apps and suggest useful custom categories that would help organize them.
-
-Installed Apps:
-$appSample
-
-Instructions:
-1. Analyze the types of apps installed
-2. Suggest $maxSuggestions useful category names that would help organize these apps
-3. Categories should be specific and meaningful (e.g., "Finance", "Travel", "Education")
-4. Each category should have at least 2-3 apps that would fit
-5. Provide a brief description and example apps for each category
-6. DO NOT suggest generic categories like "Other" or "Miscellaneous"$existingText
-
-Respond ONLY in this JSON format:
-{
-  "suggestions": [
-    {
-      "name": "Category Name",
-      "description": "Brief description of what belongs here",
-      "exampleApps": ["App 1", "App 2", "App 3"],
-      "confidence": 0.85
-    }
-  ]
-}
-        """.trimIndent()
-    }
-
-    private fun buildFolderSuggestionPrompt(
-        tabName: String,
-        apps: List<AppBatchInfo>,
-    ): String {
-        val appsText = apps.take(50).joinToString("\n") { app ->
-            val safeName = sanitizeInput(app.appName)
-            val safePackage = sanitizeInput(app.packageName)
-            val safeDesc = app.appDescription?.let { sanitizeInput(it) }
-            val desc = safeDesc?.let { " | Description: $it" } ?: ""
-            "- $safeName ($safePackage)$desc"
-        }
-
-        return """
-You are an expert at organizing Android apps into folders. Analyze these apps from the "$tabName" tab and suggest logical folder groupings.
-
-Apps to organize:
-$appsText
-
-Instructions:
-1. Analyze the apps and identify 3-8 logical sub-groups
-2. Each folder should contain 2-8 apps (not too granular, not too broad)
-3. Folder names should be concise and specific (2-3 words)
-4. Consider app purpose, functionality, and user intent
-5. Provide a brief description for each folder
-6. Only suggest folders, do NOT categorize individual apps
-
-Respond ONLY in this JSON format:
-{
-  "folders": [
-    {
-      "name": "Folder Name",
-      "description": "Brief description of what belongs here",
-      "packageNames": ["com.package1", "com.package2", "com.package3"],
-      "confidence": 0.85
-    }
-  ]
-}
-        """.trimIndent()
-    }
-
-    private fun buildBatchPrompt(
-        apps: List<AppBatchInfo>,
-        availableTabs: List<String>,
-    ): String {
-        val appsText = apps.joinToString("\n") { app ->
-            // Sanitize all app inputs to prevent injection
-            val safeName = sanitizeInput(app.appName)
-            val safePackage = sanitizeInput(app.packageName)
-            val safeDesc = app.appDescription?.let { sanitizeInput(it) }
-            val desc = safeDesc?.let { " | Description: $it" } ?: ""
-            "- $safeName ($safePackage)$desc"
-        }
-
-        return """
-You are an expert at categorizing Android apps. Given a list of apps, categorize each one by choosing the BEST matching category from the provided list.
-
-Apps to categorize:
-$appsText
-
-Available Categories:
-${availableTabs.joinToString("\n") { "- $it" }}
-
-Instructions:
-1. Analyze each app's name, package, and description carefully
-2. Choose the MOST SPECIFIC and appropriate category from the list above for each app
-3. Prefer narrower, more specific categories over broad parent categories
-   - Example: "Notes" is better than "Productivity" for note-taking apps
-   - Example: "Finance" is better than "Utilities" for banking apps
-   - Example: "Shopping" is better than "Lifestyle" for shopping apps
-4. Provide a confidence score (0.0 to 1.0) for each
-5. Give a brief 1-sentence reason for each choice
-
-Respond ONLY in this JSON format:
-{
-  "results": {
-    "com.example.package1": {
-      "category": "category name",
-      "confidence": 0.85,
-      "reasoning": "brief explanation"
-    },
-    "com.example.package2": {
-      "category": "category name",
-      "confidence": 0.90,
-      "reasoning": "brief explanation"
-    }
-  }
-}
-        """.trimIndent()
-    }
-
     private fun callPerplexityAPI(prompt: String, model: String = effectiveModel): String {
         val startTime = System.currentTimeMillis()
-        val endpoint = "https://api.perplexity.ai/chat/completions"
+        val normalizedModel = normalizeLegacyModelId(model)
+        val params = ModelRegistry.getParametersFor("perplexity", normalizedModel)
 
         try {
             val requestBody = JSONObject().apply {
-                put("model", model)
-                put(
-                    "messages",
-                    JSONArray().apply {
-                        put(
-                            JSONObject().apply {
-                                put("role", "user")
-                                put("content", prompt)
-                            },
-                        )
-                    },
-                )
-                put("temperature", 0.2)
-                put("max_tokens", 4096)
+                put("model", normalizedModel)
+                put("input", prompt)
+                put("stream", false)
+                params.effortLevel?.let { put("effort", it) }
+                put("max_output_tokens", params.maxOutputTokens)
             }
 
             val requestBodyStr = requestBody.toString()
 
             LLMLogger.logRequest(
                 provider = name,
-                endpoint = endpoint,
+                endpoint = AGENT_ENDPOINT,
                 requestBody = requestBodyStr,
-                headers = mapOf(
-                    "Content-Type" to "application/json",
-                ),
+                headers = mapOf("Content-Type" to "application/json"),
             )
 
             val request = Request.Builder()
-                .url(endpoint)
+                .url(AGENT_ENDPOINT)
                 .post(requestBodyStr.toRequestBody("application/json".toMediaType()))
                 .addHeader("Authorization", "Bearer $effectiveApiKey")
                 .addHeader("User-Agent", "AutoCat/1.0")
@@ -747,14 +503,12 @@ Respond ONLY in this JSON format:
                 )
 
                 if (!response.isSuccessful) {
-                    // Provide helpful error messages for common issues
                     val errorMessage = when (response.code) {
                         401 -> "Authentication failed. Please check your Perplexity API key in settings."
                         403 -> "Access forbidden. Your API key may not have permission for this operation."
                         429 -> "Rate limit exceeded. Please wait before making more requests."
                         else -> "API error: ${response.code}"
                     }
-
                     throw LLMException("$errorMessage (Details: ${responseBody.take(200)})")
                 }
 
@@ -762,191 +516,104 @@ Respond ONLY in this JSON format:
             }
         } catch (e: Exception) {
             val durationMs = System.currentTimeMillis() - startTime
-
             if (e !is LLMException) {
                 LLMLogger.logError(
                     provider = name,
                     operation = "API_CALL",
                     error = e,
                     context = mapOf(
-                        "endpoint" to endpoint,
+                        "endpoint" to AGENT_ENDPOINT,
                         "durationMs" to durationMs,
                     ),
                 )
             }
-
             throw e
         }
+    }
+
+    /**
+     * Extracts assistant text from Perplexity's Agent API (`output_text` or `output[]` message items),
+     * with a fallback to legacy OpenAI-style `choices[0].message.content`.
+     */
+    private fun extractAgentOutputText(responseJson: String): String {
+        val response = JSONObject(responseJson)
+        val topLevelText = response.optString("output_text", "")
+        if (topLevelText.isNotBlank()) return topLevelText
+
+        val outputArray = response.optJSONArray("output")
+        if (outputArray != null) {
+            val sb = StringBuilder()
+            for (i in 0 until outputArray.length()) {
+                val item = outputArray.optJSONObject(i) ?: continue
+                if (item.optString("type") == "message" || item.optString("role") == "assistant") {
+                    val contentArray = item.optJSONArray("content") ?: continue
+                    for (j in 0 until contentArray.length()) {
+                        val block = contentArray.optJSONObject(j) ?: continue
+                        val blockType = block.optString("type")
+                        if (blockType == "output_text" || blockType == "text") {
+                            sb.append(block.optString("text", ""))
+                        }
+                    }
+                }
+            }
+            if (sb.isNotEmpty()) return sb.toString()
+        }
+
+        val choices = response.optJSONArray("choices")
+        if (choices != null && choices.length() > 0) {
+            return choices.getJSONObject(0)
+                .getJSONObject("message")
+                .getString("content")
+        }
+
+        throw LLMException("No assistant output text found in Perplexity response")
+    }
+
+    private fun extractUsage(responseJson: String): Pair<Int?, Int?> {
+        val usage = JSONObject(responseJson).optJSONObject("usage") ?: return null to null
+        val prompt = usage.optInt("input_tokens", -1)
+            .takeIf { it >= 0 }
+            ?: usage.optInt("prompt_tokens", -1).takeIf { it >= 0 }
+        val completion = usage.optInt("output_tokens", -1)
+            .takeIf { it >= 0 }
+            ?: usage.optInt("completion_tokens", -1).takeIf { it >= 0 }
+        return prompt to completion
     }
 
     private fun parseResponse(
         responseJson: String,
         availableTabs: List<String>,
+        latencyMs: Long,
     ): CategorizationResult {
         try {
-            val response = JSONObject(responseJson)
-            val content = response.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
-
-            // Extract JSON from markdown code blocks if present
-            val jsonText = content
-                .replace("```json", "")
-                .replace("```", "")
-                .trim()
-
-            // Apply JSON repair
-            val fixedJsonText = fixMalformedJson(jsonText)
-
-            val result = JSONObject(fixedJsonText)
-            val tabName = result.getString("category") // LLM still returns 'category'
-            val confidence = result.getDouble("confidence").toFloat()
-            val reasoning = result.optString("reasoning", null)
-
-            // Validate tabName is in available list
-            if (!availableTabs.contains(tabName)) {
-                throw LLMException("LLM suggested invalid tab: $tabName")
-            }
-
-            return CategorizationResult(
-                tabName = tabName,
-                confidence = confidence.coerceIn(0f, 1f),
-                reasoning = reasoning,
+            val (promptTokens, completionTokens) = extractUsage(responseJson)
+            return CategorizationPrompts.parseSingleResult(
+                content = extractAgentOutputText(responseJson),
+                availableTabs = availableTabs,
+                latencyMs = latencyMs,
+                promptTokens = promptTokens,
+                completionTokens = completionTokens,
             )
         } catch (e: Exception) {
             throw LLMException("Failed to parse Perplexity response: ${e.message}", e)
         }
     }
 
-    private fun parseSuggestionResponse(responseJson: String): List<SuggestedCategory> {
-        try {
-            val response = JSONObject(responseJson)
-            val content = response.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
-
-            // Extract JSON from markdown code blocks if present
-            var jsonText = content
-                .replace("```json", "")
-                .replace("```", "")
-                .trim()
-
-            // Apply JSON repair
-            jsonText = fixMalformedJson(jsonText)
-
-            val result = JSONObject(jsonText)
-            val suggestions = result.getJSONArray("suggestions")
-
-            return (0 until suggestions.length()).map { i ->
-                val suggestion = suggestions.getJSONObject(i)
-                val exampleApps = suggestion.getJSONArray("exampleApps")
-                val examples = (0 until exampleApps.length()).map { j ->
-                    exampleApps.getString(j)
-                }
-
-                SuggestedCategory(
-                    name = suggestion.getString("name"),
-                    description = suggestion.getString("description"),
-                    exampleApps = examples,
-                    confidence = suggestion.getDouble("confidence").toFloat().coerceIn(0f, 1f),
-                )
-            }
-        } catch (e: Exception) {
-            throw LLMException("Failed to parse Perplexity suggestion response: ${e.message}", e)
-        }
-    }
-
-    private fun parseFolderSuggestionResponse(responseJson: String): List<SuggestedFolder> {
-        try {
-            val response = JSONObject(responseJson)
-            val content = response.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
-
-            // Extract JSON from markdown code blocks if present
-            var jsonText = content
-                .replace("```json", "")
-                .replace("```", "")
-                .trim()
-
-            // Apply JSON repair
-            jsonText = fixMalformedJson(jsonText)
-
-            val result = JSONObject(jsonText)
-            val foldersArray = result.getJSONArray("folders")
-
-            return (0 until foldersArray.length()).map { i ->
-                val folderObj = foldersArray.getJSONObject(i)
-                val packageNamesArray = folderObj.getJSONArray("packageNames")
-                val packageNames = (0 until packageNamesArray.length()).map { j ->
-                    packageNamesArray.getString(j)
-                }
-
-                SuggestedFolder(
-                    name = folderObj.getString("name"),
-                    description = folderObj.getString("description"),
-                    packageNames = packageNames,
-                    confidence = folderObj.getDouble("confidence").toFloat().coerceIn(0f, 1f),
-                )
-            }
-        } catch (e: Exception) {
-            throw LLMException("Failed to parse Perplexity folder suggestion response: ${e.message}", e)
-        }
-    }
-
     private fun parseBatchResponse(
         responseJson: String,
-        apps: List<AppBatchInfo>,
         availableTabs: List<String>,
+        latencyMs: Long,
     ): Map<String, CategorizationResult> {
         try {
-            val response = JSONObject(responseJson)
-            val content = response.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
-
-            // Extract JSON from markdown code blocks if present
-            var jsonText = content
-                .replace("```json", "")
-                .replace("```", "")
-                .trim()
-
-            // Apply JSON repair
-            val fixedJsonText = fixMalformedJson(jsonText)
-
-            val result = JSONObject(fixedJsonText)
-            val resultsObj = result.getJSONObject("results")
-
-            val categorizations = mutableMapOf<String, CategorizationResult>()
-
-            // Iterate through each package in the results
-            resultsObj.keys().forEach { packageName ->
-                val appResult = resultsObj.getJSONObject(packageName)
-                val tabName = appResult.getString("category") // LLM still returns 'category'
-                val confidence = appResult.getDouble("confidence").toFloat()
-                val reasoning = appResult.optString("reasoning", null)
-
-                // Validate tabName is in available list
-                if (availableTabs.contains(tabName)) {
-                    categorizations[packageName] = CategorizationResult(
-                        tabName = tabName,
-                        confidence = confidence.coerceIn(0f, 1f),
-                        reasoning = reasoning,
-                    )
-                } else {
-                    LLMLogger.logWarning(
-                        provider = name,
-                        operation = "PARSE_BATCH_RESPONSE",
-                        message = "Invalid tab suggested for $packageName: $tabName",
-                    )
-                }
-            }
-
-            return categorizations
+            val (promptTokens, completionTokens) = extractUsage(responseJson)
+            return CategorizationPrompts.parseBatchResults(
+                content = extractAgentOutputText(responseJson),
+                availableTabs = availableTabs,
+                providerName = name,
+                latencyMs = latencyMs,
+                promptTokens = promptTokens,
+                completionTokens = completionTokens,
+            )
         } catch (e: Exception) {
             throw LLMException("Failed to parse Perplexity batch response: ${e.message}", e)
         }

@@ -265,10 +265,15 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
     val settingsCardRadius = IntPref("pref_settingsCardRadius", 24, recreate)
 
     // AutoCat: LLM model selection
-    val llmGoogleAIModel = StringPref("pref_llmGoogleAIModel", "gemini-3.5-flash-lite", {})
+    val llmGoogleAIModel = StringPref("pref_llmGoogleAIModel", "gemini-4-hydrogen", {})
     val llmClaudeModel = StringPref("pref_llmClaudeModel", "claude-haiku-5-5", {})
     val llmOpenAIModel = StringPref("pref_llmOpenAIModel", "gpt-6-luna", {})
-    val llmPerplexityModel = StringPref("pref_llmPerplexityModel", "sonar", {})
+    val llmPerplexityModel = StringPref("pref_llmPerplexityModel", "perplexity/sonar", {})
+
+    // AutoCat: Local organization learning & opt-in anonymized training contribution
+    val autoCatLearnFromFolderMoves = BoolPref("pref_autoCatLearnFromFolderMoves", true, {})
+    val autoCatAllowModelTraining = BoolPref("pref_autoCatAllowModelTraining", false, {})
+    val autoCatAllowCustomOrgTraining = BoolPref("pref_autoCatAllowCustomOrgTraining", false, {})
 
     // AutoCat: Batch processing settings
     val llmEnableBatching = BoolPref("pref_llmEnableBatching", true, {})
@@ -345,13 +350,17 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
         fun StringPref.replaceIf(retired: (String) -> Boolean, replacement: String) {
             if (retired(get())) set(replacement)
         }
-        llmGoogleAIModel.replaceIf({ it.startsWith("gemini-1.") || it.startsWith("gemini-2.") }, "gemini-3.5-flash-lite")
+        llmGoogleAIModel.replaceIf({ it.startsWith("gemini-1.") || it.startsWith("gemini-2.") }, "gemini-4-hydrogen")
         llmClaudeModel.replaceIf({ it.startsWith("claude-3") }, "claude-haiku-5-5")
+        llmOpenAIModel.replaceIf({ it == "gpt-6.1-sol" }, "gpt-6.2-sol")
+        llmOpenAIModel.replaceIf({ it == "gpt-6-astra" }, "gpt-6.2-astra")
         llmOpenAIModel.replaceIf(
-            { it.startsWith("gpt-4") || it.startsWith("gpt-3.5") || it.startsWith("o1-") || it.startsWith("o3-") },
+            { it.startsWith("gpt-5") || it.startsWith("gpt-4") || it.startsWith("gpt-3.5") || it.startsWith("o1-") || it.startsWith("o3-") },
             "gpt-6-luna",
         )
-        llmPerplexityModel.replaceIf({ it.startsWith("llama-") }, "sonar")
+        llmPerplexityModel.replaceIf({ it == "sonar" || it.startsWith("llama-") }, "perplexity/sonar")
+        llmPerplexityModel.replaceIf({ it == "sonar-pro" }, "perplexity/sonar-pro")
+        llmPerplexityModel.replaceIf({ it == "sonar-reasoning" }, "perplexity/sonar-reasoning-pro")
     }
 
     private fun normalizeVibrationFeedbackLevel() {

@@ -1,22 +1,35 @@
 package app.lawnchair.categorization.llm
 
 /**
+ * Declarative request parameter descriptors for a model (inspired by Stax's model descriptors).
+ * Keeps provider-specific request quirks in data instead of brittle string checks across providers.
+ */
+data class ModelParameters(
+    val defaultTemperature: Double? = null,
+    val maxOutputTokens: Int = 16_000,
+    val supportsJsonMode: Boolean = true,
+    val effortLevel: String? = null,
+    val inputCostPerMillionUsd: Double? = null,
+    val outputCostPerMillionUsd: Double? = null,
+)
+
+/**
  * Configuration for LLM models across different providers.
  *
- * Defines model capabilities, availability, and recommendations
- * for different categorization tasks.
+ * Defines model capabilities, availability, request parameter descriptors,
+ * and recommendations for different categorization tasks.
  */
-
 data class ModelInfo(
-    val id: String, // API identifier (e.g., "gemini-3.5-flash-lite")
-    val displayName: String, // UI name (e.g., "Gemini 3.5 Flash-Lite")
+    val id: String, // API identifier (e.g., "gemini-4-hydrogen")
+    val displayName: String, // UI name (e.g., "Gemini 4 Hydrogen")
     val provider: String, // Provider ID: "google_ai", "claude", "openai", "perplexity"
-    val isAvailable: Boolean = true, // False if deprecated
+    val isAvailable: Boolean = true, // False if deprecated/retired
     val costTier: CostTier, // Cost classification
     val contextWindow: Int, // Maximum tokens
     val speedTier: SpeedTier, // Relative speed
     val qualityTier: QualityTier, // Relative quality
     val recommendedFor: List<String> = listOf("categorization"), // Use cases
+    val parameters: ModelParameters = ModelParameters(),
 ) {
     enum class CostTier {
         FREE,
@@ -40,22 +53,59 @@ data class ModelInfo(
 }
 
 /**
- * Central registry of all supported models across providers
+ * Central registry of all supported models across providers.
  */
 object ModelRegistry {
 
     // Google AI (Gemini) Models
     val GOOGLE_AI_MODELS = listOf(
         ModelInfo(
-            id = "gemini-3.5-flash-lite",
-            displayName = "Gemini 3.5 Flash-Lite (Recommended)",
+            id = "gemini-4-hydrogen",
+            displayName = "Gemini 4 Hydrogen (Recommended)",
             provider = "google_ai",
             isAvailable = true,
             costTier = ModelInfo.CostTier.LOW,
-            contextWindow = 1048576,
+            contextWindow = 1_048_576,
+            speedTier = ModelInfo.SpeedTier.VERY_FAST,
+            qualityTier = ModelInfo.QualityTier.PREMIUM,
+            recommendedFor = listOf("categorization", "suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
+        ),
+        ModelInfo(
+            id = "gemini-3.5-flash-lite",
+            displayName = "Gemini 3.5 Flash-Lite (Fast & Affordable)",
+            provider = "google_ai",
+            isAvailable = true,
+            costTier = ModelInfo.CostTier.LOW,
+            contextWindow = 1_048_576,
             speedTier = ModelInfo.SpeedTier.VERY_FAST,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = listOf("categorization", "suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
+        ),
+        ModelInfo(
+            id = "gemini-3.5-flash",
+            displayName = "Gemini 3.5 Flash",
+            provider = "google_ai",
+            isAvailable = true,
+            costTier = ModelInfo.CostTier.LOW,
+            contextWindow = 1_048_576,
+            speedTier = ModelInfo.SpeedTier.FAST,
+            qualityTier = ModelInfo.QualityTier.HIGH,
+            recommendedFor = listOf("categorization", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
         ),
         ModelInfo(
             id = "gemini-3.8-flash",
@@ -63,21 +113,63 @@ object ModelRegistry {
             provider = "google_ai",
             isAvailable = true,
             costTier = ModelInfo.CostTier.LOW,
-            contextWindow = 1048576,
+            contextWindow = 1_048_576,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.PREMIUM,
-            recommendedFor = listOf("suggestions", "batch"),
+            recommendedFor = listOf("categorization", "suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
         ),
         ModelInfo(
-            id = "gemini-4-argon",
-            displayName = "Gemini 4 Argon (Best Quality)",
+            id = "gemini-4-neon",
+            displayName = "Gemini 4 Neon (Fast Frontier)",
             provider = "google_ai",
             isAvailable = true,
             costTier = ModelInfo.CostTier.MEDIUM,
-            contextWindow = 1048576,
+            contextWindow = 1_048_576,
+            speedTier = ModelInfo.SpeedTier.FAST,
+            qualityTier = ModelInfo.QualityTier.PREMIUM,
+            recommendedFor = listOf("suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
+        ),
+        ModelInfo(
+            id = "gemini-4-argon",
+            displayName = "Gemini 4 Argon (Deep Reasoning)",
+            provider = "google_ai",
+            isAvailable = true,
+            costTier = ModelInfo.CostTier.MEDIUM,
+            contextWindow = 1_048_576,
             speedTier = ModelInfo.SpeedTier.MEDIUM,
             qualityTier = ModelInfo.QualityTier.PREMIUM,
             recommendedFor = listOf("suggestions"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
+        ),
+        ModelInfo(
+            id = "gemini-4-carbon",
+            displayName = "Gemini 4 Carbon (Best Quality)",
+            provider = "google_ai",
+            isAvailable = true,
+            costTier = ModelInfo.CostTier.HIGH,
+            contextWindow = 1_048_576,
+            speedTier = ModelInfo.SpeedTier.MEDIUM,
+            qualityTier = ModelInfo.QualityTier.PREMIUM,
+            recommendedFor = listOf("suggestions"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
         ),
         ModelInfo(
             id = "gemini-2.5-flash",
@@ -85,10 +177,11 @@ object ModelRegistry {
             provider = "google_ai",
             isAvailable = false,
             costTier = ModelInfo.CostTier.LOW,
-            contextWindow = 1048576,
+            contextWindow = 1_048_576,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = 0.2, maxOutputTokens = 8_192),
         ),
         ModelInfo(
             id = "gemini-2.0-flash",
@@ -96,10 +189,11 @@ object ModelRegistry {
             provider = "google_ai",
             isAvailable = false,
             costTier = ModelInfo.CostTier.FREE,
-            contextWindow = 1048576,
+            contextWindow = 1_048_576,
             speedTier = ModelInfo.SpeedTier.VERY_FAST,
             qualityTier = ModelInfo.QualityTier.STANDARD,
             recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = 0.2, maxOutputTokens = 8_192),
         ),
         ModelInfo(
             id = "gemini-1.5-flash",
@@ -107,10 +201,11 @@ object ModelRegistry {
             provider = "google_ai",
             isAvailable = false,
             costTier = ModelInfo.CostTier.FREE,
-            contextWindow = 1048576,
+            contextWindow = 1_048_576,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.STANDARD,
             recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = 0.2, maxOutputTokens = 8_192),
         ),
     )
 
@@ -122,10 +217,15 @@ object ModelRegistry {
             provider = "claude",
             isAvailable = true,
             costTier = ModelInfo.CostTier.LOW,
-            contextWindow = 1000000,
+            contextWindow = 1_000_000,
             speedTier = ModelInfo.SpeedTier.VERY_FAST,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = listOf("categorization", "suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                effortLevel = "low",
+            ),
         ),
         ModelInfo(
             id = "claude-sonnet-5-5",
@@ -133,10 +233,15 @@ object ModelRegistry {
             provider = "claude",
             isAvailable = true,
             costTier = ModelInfo.CostTier.MEDIUM,
-            contextWindow = 1000000,
+            contextWindow = 1_000_000,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.PREMIUM,
-            recommendedFor = listOf("suggestions", "batch"),
+            recommendedFor = listOf("categorization", "suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                effortLevel = "low",
+            ),
         ),
         ModelInfo(
             id = "claude-opus-5-5",
@@ -144,10 +249,31 @@ object ModelRegistry {
             provider = "claude",
             isAvailable = true,
             costTier = ModelInfo.CostTier.HIGH,
-            contextWindow = 1000000,
+            contextWindow = 1_000_000,
             speedTier = ModelInfo.SpeedTier.MEDIUM,
             qualityTier = ModelInfo.QualityTier.PREMIUM,
             recommendedFor = listOf("suggestions"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                effortLevel = "low",
+            ),
+        ),
+        ModelInfo(
+            id = "claude-fable-5-2",
+            displayName = "Claude Fable 5.2 (Deep Reasoning)",
+            provider = "claude",
+            isAvailable = true,
+            costTier = ModelInfo.CostTier.HIGH,
+            contextWindow = 1_000_000,
+            speedTier = ModelInfo.SpeedTier.MEDIUM,
+            qualityTier = ModelInfo.QualityTier.PREMIUM,
+            recommendedFor = listOf("suggestions"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                effortLevel = "low",
+            ),
         ),
         ModelInfo(
             id = "claude-3-5-haiku-20241022",
@@ -155,10 +281,11 @@ object ModelRegistry {
             provider = "claude",
             isAvailable = false,
             costTier = ModelInfo.CostTier.LOW,
-            contextWindow = 200000,
+            contextWindow = 200_000,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.STANDARD,
             recommendedFor = emptyList(),
+            parameters = ModelParameters(maxOutputTokens = 8_192, effortLevel = null),
         ),
         ModelInfo(
             id = "claude-3-7-sonnet-20250219",
@@ -166,10 +293,11 @@ object ModelRegistry {
             provider = "claude",
             isAvailable = false,
             costTier = ModelInfo.CostTier.MEDIUM,
-            contextWindow = 200000,
+            contextWindow = 200_000,
             speedTier = ModelInfo.SpeedTier.MEDIUM,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = emptyList(),
+            parameters = ModelParameters(maxOutputTokens = 8_192, effortLevel = null),
         ),
     )
 
@@ -181,32 +309,111 @@ object ModelRegistry {
             provider = "openai",
             isAvailable = true,
             costTier = ModelInfo.CostTier.LOW,
-            contextWindow = 200000,
+            contextWindow = 200_000,
             speedTier = ModelInfo.SpeedTier.VERY_FAST,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = listOf("categorization", "suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
         ),
         ModelInfo(
-            id = "gpt-6.1-sol",
-            displayName = "GPT-6.1 Sol",
+            id = "gpt-6.2-sol",
+            displayName = "GPT-6.2 Sol",
             provider = "openai",
             isAvailable = true,
             costTier = ModelInfo.CostTier.MEDIUM,
-            contextWindow = 200000,
+            contextWindow = 200_000,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.PREMIUM,
-            recommendedFor = listOf("suggestions", "batch"),
+            recommendedFor = listOf("categorization", "suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
         ),
         ModelInfo(
-            id = "gpt-6-astra",
-            displayName = "GPT-6 Astra (Best Quality)",
+            id = "gpt-6.1-terra",
+            displayName = "GPT-6.1 Terra (Balanced)",
+            provider = "openai",
+            isAvailable = true,
+            costTier = ModelInfo.CostTier.MEDIUM,
+            contextWindow = 200_000,
+            speedTier = ModelInfo.SpeedTier.FAST,
+            qualityTier = ModelInfo.QualityTier.HIGH,
+            recommendedFor = listOf("categorization", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
+        ),
+        ModelInfo(
+            id = "gpt-6.2-astra",
+            displayName = "GPT-6.2 Astra (Best Quality)",
             provider = "openai",
             isAvailable = true,
             costTier = ModelInfo.CostTier.HIGH,
-            contextWindow = 200000,
+            contextWindow = 200_000,
             speedTier = ModelInfo.SpeedTier.MEDIUM,
             qualityTier = ModelInfo.QualityTier.PREMIUM,
             recommendedFor = listOf("suggestions"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = true,
+            ),
+        ),
+        ModelInfo(
+            id = "gpt-6.1-sol",
+            displayName = "GPT-6.1 Sol (Superseded)",
+            provider = "openai",
+            isAvailable = false,
+            costTier = ModelInfo.CostTier.MEDIUM,
+            contextWindow = 200_000,
+            speedTier = ModelInfo.SpeedTier.FAST,
+            qualityTier = ModelInfo.QualityTier.PREMIUM,
+            recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = null, maxOutputTokens = 16_000),
+        ),
+        ModelInfo(
+            id = "gpt-6-astra",
+            displayName = "GPT-6 Astra (Superseded)",
+            provider = "openai",
+            isAvailable = false,
+            costTier = ModelInfo.CostTier.HIGH,
+            contextWindow = 200_000,
+            speedTier = ModelInfo.SpeedTier.MEDIUM,
+            qualityTier = ModelInfo.QualityTier.PREMIUM,
+            recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = null, maxOutputTokens = 16_000),
+        ),
+        ModelInfo(
+            id = "gpt-5-mini",
+            displayName = "GPT-5 Mini (Retiring)",
+            provider = "openai",
+            isAvailable = false,
+            costTier = ModelInfo.CostTier.LOW,
+            contextWindow = 200_000,
+            speedTier = ModelInfo.SpeedTier.FAST,
+            qualityTier = ModelInfo.QualityTier.HIGH,
+            recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = null, maxOutputTokens = 16_000),
+        ),
+        ModelInfo(
+            id = "gpt-5",
+            displayName = "GPT-5 (Retiring)",
+            provider = "openai",
+            isAvailable = false,
+            costTier = ModelInfo.CostTier.MEDIUM,
+            contextWindow = 200_000,
+            speedTier = ModelInfo.SpeedTier.MEDIUM,
+            qualityTier = ModelInfo.QualityTier.PREMIUM,
+            recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = null, maxOutputTokens = 16_000),
         ),
         ModelInfo(
             id = "gpt-4o-mini",
@@ -214,10 +421,11 @@ object ModelRegistry {
             provider = "openai",
             isAvailable = false,
             costTier = ModelInfo.CostTier.LOW,
-            contextWindow = 128000,
+            contextWindow = 128_000,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.STANDARD,
             recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = 0.2, maxOutputTokens = 4_096),
         ),
         ModelInfo(
             id = "gpt-4o",
@@ -225,10 +433,11 @@ object ModelRegistry {
             provider = "openai",
             isAvailable = false,
             costTier = ModelInfo.CostTier.HIGH,
-            contextWindow = 128000,
+            contextWindow = 128_000,
             speedTier = ModelInfo.SpeedTier.MEDIUM,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = 0.2, maxOutputTokens = 4_096),
         ),
         ModelInfo(
             id = "o3-mini",
@@ -236,47 +445,119 @@ object ModelRegistry {
             provider = "openai",
             isAvailable = false,
             costTier = ModelInfo.CostTier.MEDIUM,
-            contextWindow = 200000,
+            contextWindow = 200_000,
             speedTier = ModelInfo.SpeedTier.MEDIUM,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = emptyList(),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 16_000,
+                supportsJsonMode = false,
+            ),
         ),
     )
 
-    // Perplexity Models (updated to current API - 2026)
+    // Perplexity Models (Agent API /v1/agent - late 2026)
     val PERPLEXITY_MODELS = listOf(
         ModelInfo(
-            id = "sonar",
-            displayName = "Sonar (Fast & Affordable)",
+            id = "perplexity/sonar",
+            displayName = "Sonar (Recommended, Fast & Web-Grounded)",
             provider = "perplexity",
             isAvailable = true,
             costTier = ModelInfo.CostTier.LOW,
-            contextWindow = 128000,
+            contextWindow = 128_000,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.STANDARD,
-            recommendedFor = listOf("categorization"),
+            recommendedFor = listOf("categorization", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 4_096,
+                effortLevel = "fast",
+            ),
         ),
         ModelInfo(
-            id = "sonar-pro",
+            id = "perplexity/sonar-pro",
             displayName = "Sonar Pro (Advanced)",
             provider = "perplexity",
             isAvailable = true,
             costTier = ModelInfo.CostTier.MEDIUM,
-            contextWindow = 200000,
+            contextWindow = 200_000,
             speedTier = ModelInfo.SpeedTier.FAST,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = listOf("categorization", "suggestions", "batch"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 4_096,
+                effortLevel = "low",
+            ),
         ),
         ModelInfo(
-            id = "sonar-reasoning",
-            displayName = "Sonar Reasoning (Problem Solving)",
+            id = "perplexity/sonar-reasoning-pro",
+            displayName = "Sonar Reasoning Pro",
             provider = "perplexity",
             isAvailable = true,
             costTier = ModelInfo.CostTier.MEDIUM,
-            contextWindow = 128000,
-            speedTier = ModelInfo.SpeedTier.FAST,
+            contextWindow = 128_000,
+            speedTier = ModelInfo.SpeedTier.MEDIUM,
             qualityTier = ModelInfo.QualityTier.HIGH,
             recommendedFor = listOf("suggestions"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 8_192,
+                effortLevel = "medium",
+            ),
+        ),
+        ModelInfo(
+            id = "perplexity/sonar-deep-research",
+            displayName = "Sonar Deep Research (Best Quality)",
+            provider = "perplexity",
+            isAvailable = true,
+            costTier = ModelInfo.CostTier.HIGH,
+            contextWindow = 200_000,
+            speedTier = ModelInfo.SpeedTier.SLOW,
+            qualityTier = ModelInfo.QualityTier.PREMIUM,
+            recommendedFor = listOf("suggestions"),
+            parameters = ModelParameters(
+                defaultTemperature = null,
+                maxOutputTokens = 8_192,
+                effortLevel = "high",
+            ),
+        ),
+        ModelInfo(
+            id = "sonar",
+            displayName = "Sonar (Legacy ID)",
+            provider = "perplexity",
+            isAvailable = false,
+            costTier = ModelInfo.CostTier.LOW,
+            contextWindow = 128_000,
+            speedTier = ModelInfo.SpeedTier.FAST,
+            qualityTier = ModelInfo.QualityTier.STANDARD,
+            recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = 0.2, maxOutputTokens = 4_096),
+        ),
+        ModelInfo(
+            id = "sonar-pro",
+            displayName = "Sonar Pro (Legacy ID)",
+            provider = "perplexity",
+            isAvailable = false,
+            costTier = ModelInfo.CostTier.MEDIUM,
+            contextWindow = 200_000,
+            speedTier = ModelInfo.SpeedTier.FAST,
+            qualityTier = ModelInfo.QualityTier.HIGH,
+            recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = 0.2, maxOutputTokens = 4_096),
+        ),
+        ModelInfo(
+            id = "sonar-reasoning",
+            displayName = "Sonar Reasoning (Legacy ID)",
+            provider = "perplexity",
+            isAvailable = false,
+            costTier = ModelInfo.CostTier.MEDIUM,
+            contextWindow = 128_000,
+            speedTier = ModelInfo.SpeedTier.FAST,
+            qualityTier = ModelInfo.QualityTier.HIGH,
+            recommendedFor = emptyList(),
+            parameters = ModelParameters(defaultTemperature = 0.2, maxOutputTokens = 4_096),
         ),
     )
 
@@ -295,21 +576,28 @@ object ModelRegistry {
     }
 
     /**
-     * Gets all available models for a provider
+     * Gets all available models for a provider (includes "auto" selector entry for UI pickers).
      */
     fun getAvailableModels(provider: String): List<ModelInfo> {
-        val models = when (provider) {
+        val models = getConcreteAvailableModels(provider)
+        return listOf(getAutoModel(provider)) + models
+    }
+
+    /**
+     * Gets concrete (non-"auto") available API models for a provider.
+     */
+    fun getConcreteAvailableModels(provider: String): List<ModelInfo> {
+        return when (provider) {
             "google_ai" -> GOOGLE_AI_MODELS.filter { it.isAvailable }
             "claude" -> CLAUDE_MODELS.filter { it.isAvailable }
             "openai" -> OPENAI_MODELS.filter { it.isAvailable }
             "perplexity" -> PERPLEXITY_MODELS.filter { it.isAvailable }
             else -> emptyList()
         }
-        return listOf(getAutoModel(provider)) + models
     }
 
     /**
-     * Gets all models (including deprecated) for a provider
+     * Gets all models (including deprecated) for a provider.
      */
     fun getAllModels(provider: String): List<ModelInfo> {
         return when (provider) {
@@ -322,35 +610,42 @@ object ModelRegistry {
     }
 
     /**
-     * Gets the default recommended model for a provider and operation
+     * Gets the default recommended concrete API model for a provider and operation.
      */
     fun getDefaultModel(provider: String, operation: String = "categorization"): ModelInfo? {
-        return getAvailableModels(provider)
+        return getConcreteAvailableModels(provider)
             .filter { it.recommendedFor.contains(operation) }
             .sortedWith(
                 compareBy<ModelInfo> { it.costTier.ordinal }
-                    .thenBy { it.speedTier.ordinal }
+                    .thenByDescending { it.speedTier.ordinal }
                     .thenByDescending { it.qualityTier.ordinal },
             )
             .firstOrNull()
     }
 
     /**
-     * Gets model info by ID, or null if not found
+     * Gets model info by ID, or null if not found.
      */
     fun getModelById(provider: String, modelId: String): ModelInfo? {
         return getAllModels(provider).find { it.id == modelId }
     }
 
     /**
-     * Checks if a model is available
+     * Gets declarative request parameters for a provider/model, falling back to safe defaults.
+     */
+    fun getParametersFor(provider: String, modelId: String): ModelParameters {
+        return getModelById(provider, modelId)?.parameters ?: ModelParameters()
+    }
+
+    /**
+     * Checks if a concrete model is available.
      */
     fun isModelAvailable(provider: String, modelId: String): Boolean {
         return getModelById(provider, modelId)?.isAvailable == true
     }
 
     /**
-     * Gets a fallback model if the specified one is unavailable
+     * Gets a fallback concrete model if the specified one is unavailable.
      */
     fun getFallbackModel(provider: String, unavailableModelId: String): ModelInfo? {
         val model = getModelById(provider, unavailableModelId)
@@ -360,22 +655,21 @@ object ModelRegistry {
             return getDefaultModel(provider)
         }
 
-        // Try to find a similar model (same tier)
-        val similar = getAvailableModels(provider)
-            .filter { it.speedTier == model.speedTier && it.costTier == model.costTier }
-            .firstOrNull()
+        // Try to find a similar concrete model (same tier)
+        val similar = getConcreteAvailableModels(provider)
+            .firstOrNull { it.speedTier == model.speedTier && it.costTier == model.costTier }
 
         return similar ?: getDefaultModel(provider)
     }
 }
 
 /**
- * Model selection helper for choosing the best model for a task
+ * Model selection helper for choosing the best model for a task.
  */
 object ModelSelector {
 
     /**
-     * Selects the best model for an operation based on criteria
+     * Selects the best concrete model for an operation based on criteria.
      */
     fun selectBestModel(
         provider: String,
@@ -384,7 +678,7 @@ object ModelSelector {
         preferSpeed: Boolean = true,
         maxCostTier: ModelInfo.CostTier = ModelInfo.CostTier.MEDIUM,
     ): ModelInfo? {
-        val availableModels = ModelRegistry.getAvailableModels(provider)
+        val availableModels = ModelRegistry.getConcreteAvailableModels(provider)
             .filter { it.costTier.ordinal <= maxCostTier.ordinal }
 
         if (availableModels.isEmpty()) return null
@@ -401,16 +695,16 @@ object ModelSelector {
                 .firstOrNull() ?: suitable.maxByOrNull { it.contextWindow }
         }
 
-        // Otherwise, prefer speed vs quality based on flag
+        // Otherwise, prefer speed (higher SpeedTier ordinal = faster) vs quality
         return if (preferSpeed) {
-            suitable.sortedBy { it.speedTier.ordinal }.first()
+            suitable.sortedByDescending { it.speedTier.ordinal }.first()
         } else {
             suitable.sortedByDescending { it.qualityTier.ordinal }.first()
         }
     }
 
     /**
-     * Estimates required context window for a batch size
+     * Estimates required context window for a batch size.
      */
     private fun estimateRequiredContext(batchSize: Int): Int {
         // Rough estimate: 50 tokens per app + 200 overhead
@@ -418,7 +712,7 @@ object ModelSelector {
     }
 
     /**
-     * Gets model description for UI display
+     * Gets model description for UI display.
      */
     fun getModelDescription(model: ModelInfo): String {
         val parts = mutableListOf<String>()
