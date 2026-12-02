@@ -85,7 +85,28 @@ Branch `feat/upstream-sync-2026-11`. Commits: merge `d665f5b810`, `462e8e1226` (
 - [ ] CI was red for 100+ runs before this merge; expect several fix rounds on the feature branch.
 - [ ] `FolderInfo` has no `coverMode`/`coverApp`/`icon`; the folder-cover feature is only half-implemented (DB columns + DAO exist).
 - [ ] After green: bump TFLite (check LiteRT rename) and MediaPipe GenAI one CI round at a time.
-- [ ] Verify Perplexity model ids (`sonar`, `sonar-pro`, `sonar-reasoning`) against current docs.
+- [x] Verify Perplexity model ids (`sonar`, `sonar-pro`, `sonar-reasoning`) against current docs — migrated `PerplexityProvider` to `/v1/agent` + `perplexity/sonar*` (2026-12-02).
+
+### 2026-12-02 — Antigravity CLI — Branch merge, Stax eval/model upgrades, local folder-move learning & opt-in training
+
+**Branch:** `feat/stax-eval-and-learning` (worktree `~/projects/AutoCat-stax`, fast-forwarded `fix/task-remove-diag-dev` on top of `origin/16-dev`)
+
+**Done:**
+- **Merged `fix/task-remove-diag-dev`** (21 commits of task switcher layout/blur/M3E work) and fixed the "Clear all" pill press-morph (`CircleShape` -> `RoundedCornerShape(12.dp)`) in `TaskSwitcherActivity.kt`.
+- **Provider model coverage & declarative `ModelParameters` (`ModelConfig.kt` + 4 cloud providers):**
+  - Google AI: added `gemini-4-hydrogen` (Recommended), `gemini-3.5-flash`, `gemini-4-neon`, `gemini-4-carbon`.
+  - Claude: added `claude-fable-5-2`.
+  - OpenAI: added `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`; retired `gpt-6.1-sol`, `gpt-6-astra`, `gpt-5*` with automatic preference migration.
+  - Perplexity: migrated from sunsetted `/chat/completions` to `POST /v1/agent` with `perplexity/sonar`, `perplexity/sonar-pro`, `perplexity/sonar-reasoning-pro`, `perplexity/sonar-deep-research`.
+  - Fixed two existing bugs in `ModelConfig.kt` / providers: `"auto"` pseudo-model no longer enters API fallback chains or `getDefaultModel()`, and `SpeedTier` sorting now prefers `VERY_FAST` instead of `SLOW`.
+- **Shared prompts + anchored confidence rubric (`CategorizationPrompts.kt`):** deduplicated all 4 cloud providers' prompt/JSON code, wired `UserCorrectionLearner` hints to every cloud provider, and added Stax-style anchored confidence rubric (`0.95 / 0.75 / 0.50 / 0.25`) + latency/token telemetry on `CategorizationResult`.
+- **Room migration `TabDatabase` v8 -> v9 (`MIGRATION_8_9`):** added latency/token telemetry columns to `app_categories` and `model_accuracy`, added `user_organization_events` table + `UserOrganizationDao`, wired empirical confidence calibration (`ConfidenceCalibrator`) and latency-weighted tie-breaking (`AdaptiveModelSelector`).
+- **Local custom-organization learning & opt-in training:** hooked drawer folder edits (`FolderViewModel.kt`), home-screen folder drops (`FolderIcon.java`, `Folder.java`), and Settings overrides (`AppCategorizationListPreferences.kt`) to classify `CANONICAL_CORRECTION` vs `CUSTOM_ORGANIZATION`, added offline Naive Bayes personal prediction in `MLCategorizer.kt`, and added strictly opt-in anonymized exporter (`TrainingContributionExporter.kt`) + Settings UI toggles in `LLMSettingsPreferences.kt`.
+- **Offline Stax-inspired eval harness (`tools/eval/`):** zero-dependency runner (`eval_autocat.py`, `rubrics.py`, `golden_apps.json`) supporting `gemini`, `claude`, `openai`, `perplexity`, `local`, `mock`, and `--export-db`.
+
+**Where we left off / Next:**
+- Push `feat/stax-eval-and-learning` (or merge into `16-dev`) to run GitHub Actions CI (`assembleLawnWithQuickstepGithubDebug` + `spotlessCheck`) per build policy.
+- Optionally run `tools/eval/eval_autocat.py` with live API keys to tune `ConfidenceCalibrator` priors against real model calibration curves.
 
 
 ### 2026-07-19 — Antigravity CLI — AutoCat fixes & enhancements
