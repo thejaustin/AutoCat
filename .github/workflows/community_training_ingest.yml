@@ -1,0 +1,45 @@
+name: Community Training Aggregation
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_consensus:
+        description: Minimum distinct contributors required to accept a label or abbreviation
+        required: false
+        default: '3'
+  schedule:
+    - cron: '0 4 * * 0'
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  aggregate-contributions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Aggregate opt-in training contributions
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIN_CONSENSUS: ${{ inputs.min_consensus || '3' }}
+        run: |
+          python3 tools/training/aggregate_contributions.py \
+            --github-repo "${{ github.repository }}" \
+            --label "training-contribution" \
+            --min-consensus "$MIN_CONSENSUS" \
+            --output tools/training/community_priors.json
+      - name: Check for updates
+        id: diff
+        run: |
+          if git diff --quiet tools/training/community_priors.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Show summary
+        if: steps.diff.outputs.changed == 'true'
+        run: git diff --stat tools/training/community_priors.json

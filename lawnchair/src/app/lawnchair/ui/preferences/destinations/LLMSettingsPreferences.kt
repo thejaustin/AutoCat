@@ -63,6 +63,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.lawnchair.categorization.AccuracyTracker
 import app.lawnchair.categorization.AdaptiveModelSelector
 import app.lawnchair.categorization.CategorizationManager
+import app.lawnchair.categorization.learning.AdaptiveSuggestion
+import app.lawnchair.categorization.learning.AdaptiveSuggestionEngine
 import app.lawnchair.categorization.learning.TrainingContributionExporter
 import app.lawnchair.categorization.llm.ClaudeProvider
 import app.lawnchair.categorization.llm.GoogleAIProvider
@@ -109,7 +111,12 @@ fun LLMSettingsPreferences(
     var accuracyStats by remember { mutableStateOf<List<ModelAccuracyStats>>(emptyList()) }
     var autoSelectedProvider by remember { mutableStateOf<String?>(null) }
     var learnedMoveCount by remember { mutableIntStateOf(0) }
+    var learnedRenameCount by remember { mutableIntStateOf(0) }
     var trainingExportMessage by remember { mutableStateOf<String?>(null) }
+    var shareFolderNames by remember { mutableStateOf(TrainingContributionExporter.isFolderNameSharingEnabled(context)) }
+    var shareAppRenames by remember { mutableStateOf(TrainingContributionExporter.isRenameSharingEnabled(context)) }
+    var suggestionCadence by remember { mutableStateOf(AdaptiveSuggestionEngine.getCadence(context)) }
+    var pendingSuggestions by remember { mutableStateOf<List<AdaptiveSuggestion>>(emptyList()) }
 
     // Track selected provider locally for UI logic
     val selectedProvider by prefs.llmProviderPreference.getAdapter()
@@ -126,7 +133,10 @@ fun LLMSettingsPreferences(
                 accuracyStats = accuracyTracker!!.getAccuracyStats(daysBack = 30)
                 val selector = AdaptiveModelSelector(context)
                 autoSelectedProvider = selector.getBestProvider()
-                learnedMoveCount = TabDatabase.getInstance(context).userOrganizationDao().getTotalCount()
+                val db = TabDatabase.getInstance(context)
+                learnedMoveCount = db.userOrganizationDao().getTotalCount()
+                learnedRenameCount = db.appRenameDao().getTotalCount()
+                pendingSuggestions = AdaptiveSuggestionEngine.buildPendingSuggestions(context, respectCooldown = false)
             } catch (e: Exception) {
                 android.util.Log.e("LLMSettings", "Error initializing: ${e.message}", e)
             }
@@ -417,23 +427,85 @@ fun LLMSettingsPreferences(
                 }
             }
 
-            // ===== PERSONAL LEARNING & OPT-IN TRAINING =====
+            // ===== PERSONAL LEARNING, ADAPTIVE SUGGESTIONS & OPT-IN TRAINING =====
             item {
                 PreferenceGroup(heading = "Personal Learning & Training") {
                     SwitchPreference(
                         adapter = prefs.autoCatLearnFromFolderMoves.getAdapter(),
-                        label = "Learn from Folder Moves",
-                        description = if (learnedMoveCount > 0) {
-                            "Locally adapts to your custom folders and icon moves ($learnedMoveCount learned)."
+                        label = "Learn from Folder Moves & Renames",
+                        description = if (learnedMoveCount > 0 || learnedRenameCount > 0) {
+                            "Locally adapts to your custom folders ($learnedMoveCount moves, $learnedRenameCount renames learned)."
                         } else {
-                            "Locally adapts to your custom folders and icon moves on-device."
+                            "Locally adapts to your custom folders, icon moves, and label renames on-device."
                         },
                     )
+
+                    ClickablePreference(
+                        label = "Adaptive Suggestions Cadence",
+                        subtitle = when (suggestionCadence) {
+                            AdaptiveSuggestionEngine.Cadence.OFF -> "Off — tap to cycle"
+                            AdaptiveSuggestionEngine.Cadence.SETTINGS_ONLY -> "Settings review only (never interrupts) — tap to cycle"
+                            AdaptiveSuggestionEngine.Cadence.ON_LAUNCH_OR_REBOOT -> "Next launch / reboot digest — tap to cycle"
+                            AdaptiveSuggestionEngine.Cadence.ON_INSTALL -> "On new app install — tap to cycle"
+                        },
+                        onClick = {
+                            val entries = AdaptiveSuggestionEngine.Cadence.entries
+                            val next = entries[(entries.indexOf(suggestionCadence) + 1) % entries.size]
+                            suggestionCadence = next
+                            AdaptiveSuggestionEngine.setCadence(context, next)
+                        },
+                    )
+
+                    if (pendingSuggestions.isNotEmpty()) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "Pending Suggestions (${pendingSuggestions.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            pendingSuggestions.take(4).forEach { suggestion ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ),
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = suggestion.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = suggestion.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                            horizontalArrangement = Arrangement.End,
+                                        ) {
+                                            TextButton(
+                                                onClick = {
+                                                    AdaptiveSuggestionEngine.dismiss(context, suggestion.id)
+                                                    pendingSuggestions = pendingSuggestions.filterNot { it.id == suggestion.id }
+                                                },
+                                            ) {
+                                                Text("Dismiss")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     SwitchPreference(
                         adapter = prefs.autoCatAllowModelTraining.getAdapter(),
                         label = "Allow Anonymized Model Training",
-                        description = "Opt in to share anonymous app-to-category corrections to improve AutoCat's models. Never includes device IDs or full app lists.",
+                        description = "Opt in to help improve AutoCat's built-in offline models & rules via GitHub-aggregated anonymous corrections. Never shares device IDs or full app lists.",
                     )
 
                     AnimatedVisibility(visible = allowModelTraining) {
@@ -441,22 +513,51 @@ fun LLMSettingsPreferences(
                             SwitchPreference(
                                 adapter = prefs.autoCatAllowCustomOrgTraining.getAdapter(),
                                 label = "Include Custom Folder Groupings",
-                                description = "Share anonymous co-grouped app pairs only. Personal folder names stay strictly on-device.",
+                                description = "Share anonymous co-grouped app pairs from your custom folders.",
+                            )
+
+                            ClickablePreference(
+                                label = if (shareFolderNames) {
+                                    "Share Custom Folder Names (Suggested): ON"
+                                } else {
+                                    "Share Custom Folder Names (Suggested): OFF"
+                                },
+                                subtitle = "Optional: include sanitized folder names (e.g. Work, Gym) alongside groupings; emails/numbers/URLs are automatically stripped.",
+                                onClick = {
+                                    val next = !shareFolderNames
+                                    shareFolderNames = next
+                                    TrainingContributionExporter.setFolderNameSharingEnabled(context, next)
+                                },
+                            )
+
+                            ClickablePreference(
+                                label = if (shareAppRenames) {
+                                    "Share Non-Personal App Renames: ON"
+                                } else {
+                                    "Share Non-Personal App Renames: OFF"
+                                },
+                                subtitle = "Shares structural abbreviations (2-row overflow / cleaner names) so AutoCat can suggest concise labels to other users. Personal renames are never shared.",
+                                onClick = {
+                                    val next = !shareAppRenames
+                                    shareAppRenames = next
+                                    TrainingContributionExporter.setRenameSharingEnabled(context, next)
+                                },
                             )
 
                             ClickablePreference(
                                 label = "Export Anonymized Training Batch",
                                 subtitle = trainingExportMessage
-                                    ?: "Write a local JSON preview of pending opt-in contributions to app storage",
+                                    ?: "Write an auditable local JSON bundle you can inspect or attach to a GitHub training-contribution issue",
                                 onClick = {
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                         val exporter = TrainingContributionExporter(context)
                                         val result = exporter.exportToLocalFile(markAsExported = false)
                                         trainingExportMessage = if (result != null) {
-                                            "Exported ${result.canonicalCorrectionCount} corrections & " +
-                                                "${result.coOccurrenceClusterCount} clusters -> ${result.outputFile?.name}"
+                                            "Exported ${result.canonicalCorrectionCount} corrections, " +
+                                                "${result.coOccurrenceClusterCount} clusters & " +
+                                                "${result.renameEventCount} renames -> ${result.outputFile?.name}"
                                         } else {
-                                            "No pending organization events to export yet"
+                                            "No pending organization or rename events to export yet"
                                         }
                                     }
                                 },

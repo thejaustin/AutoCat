@@ -8,14 +8,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -23,6 +26,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +40,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.lawnchair.BlankActivity
+import app.lawnchair.data.tab.TabDatabase
+import app.lawnchair.data.tab.entities.AppRenameEvent
 import app.lawnchair.gestures.type.GestureType
 import app.lawnchair.launcher
 import app.lawnchair.preferences.getAdapter
@@ -55,7 +61,21 @@ import com.android.launcher3.LauncherState
 import com.android.launcher3.R
 import com.android.launcher3.util.ComponentKey
 import com.google.accompanist.drawablepainter.rememberDrawablePainter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+
+private const val RENAME_LOG_TAG = "CustomizeDialog"
+
+private val renameEventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+private val renameReasonChips: List<Pair<String, String>> = listOf(
+    "Wraps / too long" to AppRenameEvent.REASON_OVERFLOW_WRAPS,
+    "Abbreviation" to AppRenameEvent.REASON_ABBREVIATION,
+    "Cleaner name" to AppRenameEvent.REASON_CLEANER_LABEL,
+    "Personal" to AppRenameEvent.REASON_PERSONAL,
+)
 
 @Composable
 fun CustomizeDialog(
@@ -151,7 +171,14 @@ fun CustomizeAppDialog(
     var title by remember {
         mutableStateOf(prefs.customAppName[componentKey] ?: defaultTitle)
     }
+    var selectedReason by remember { mutableStateOf<String?>(null) }
     val launcherAppState = LauncherAppState.getInstance(context)
+
+    LaunchedEffect(title, defaultTitle) {
+        if (title == defaultTitle || title.isBlank()) {
+            selectedReason = null
+        }
+    }
 
     val request = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
@@ -182,6 +209,30 @@ fun CustomizeAppDialog(
                 prefs.customAppName[componentKey] = newTitle
                 val model = launcherAppState.model
                 model.onAppIconChanged(componentKey.componentName.packageName, componentKey.user)
+
+                val trimmedNew = newTitle?.trim().orEmpty()
+                if (trimmedNew.isNotEmpty() && prefs.autoCatLearnFromFolderMoves.get()) {
+                    val appContext = context.applicationContext
+                    val packageName = componentKey.componentName.packageName
+                    val originalLabel = defaultTitle.trim()
+                    val reason = selectedReason ?: AppRenameEvent.REASON_OTHER
+                    renameEventScope.launch {
+                        runCatching {
+                            TabDatabase.getInstance(appContext).appRenameDao().insert(
+                                AppRenameEvent(
+                                    packageName = packageName,
+                                    originalLabel = originalLabel,
+                                    customLabel = trimmedNew,
+                                    originalLength = originalLabel.length,
+                                    customLength = trimmedNew.length,
+                                    reason = reason,
+                                ),
+                            )
+                        }.onFailure { e ->
+                            Log.w(RENAME_LOG_TAG, "Failed to record AppRenameEvent for $packageName", e)
+                        }
+                    }
+                }
             }
         }
     }
@@ -193,6 +244,40 @@ fun CustomizeAppDialog(
         launchSelectIcon = openIconPicker,
         modifier = modifier,
     ) {
+        if (title != defaultTitle && title.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Why rename? (optional, helps suggestions)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    renameReasonChips.forEach { (chipLabel, reasonCode) ->
+                        val isSelected = selectedReason == reasonCode
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                selectedReason = if (isSelected) null else reasonCode
+                            },
+                            label = {
+                                Text(
+                                    text = chipLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
         PreferenceGroup(
             description = componentKey.componentName.flattenToString(),
             showDescription = showComponentNames,

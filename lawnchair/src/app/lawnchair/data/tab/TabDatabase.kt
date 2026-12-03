@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import app.lawnchair.data.tab.entities.AppRenameEvent
 import app.lawnchair.data.tab.entities.AppTab
 import app.lawnchair.data.tab.entities.CustomTab
 import app.lawnchair.data.tab.entities.ModelAccuracy
@@ -13,9 +14,10 @@ import app.lawnchair.data.tab.entities.UserOrganizationEvent
 
 /**
  * Room database for app tab assignments, custom tab management, accuracy/telemetry tracking,
- * and per-user folder organization learning.
+ * per-user folder organization learning, and app rename reason tracking.
  *
- * Database version: 9
+ * Database version: 10
+ * - v10: Added app_rename_events table for rename-reason learning & adaptive abbreviation suggestions
  * - v9: Added latency/token telemetry columns to app_categories and model_accuracy;
  *       added user_organization_events table for local custom-folder learning & opt-in export
  * - v8: Added show_only_in_zen_mode to CustomTab entity
@@ -29,8 +31,9 @@ import app.lawnchair.data.tab.entities.UserOrganizationEvent
         CustomTab::class,
         ModelAccuracy::class,
         UserOrganizationEvent::class,
+        AppRenameEvent::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class TabDatabase : RoomDatabase() {
@@ -40,6 +43,8 @@ abstract class TabDatabase : RoomDatabase() {
     abstract fun accuracyDao(): AccuracyDao
 
     abstract fun userOrganizationDao(): UserOrganizationDao
+
+    abstract fun appRenameDao(): AppRenameDao
 
     companion object {
         private const val DATABASE_NAME = "category_database"
@@ -103,6 +108,34 @@ abstract class TabDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `app_rename_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `package_name` TEXT NOT NULL,
+                        `original_label` TEXT NOT NULL,
+                        `custom_label` TEXT NOT NULL,
+                        `original_length` INTEGER NOT NULL,
+                        `custom_length` INTEGER NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `exported` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_app_rename_events_package_name` " +
+                        "ON `app_rename_events` (`package_name`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_app_rename_events_reason_exported` " +
+                        "ON `app_rename_events` (`reason`, `exported`)",
+                )
+            }
+        }
+
         fun getInstance(context: Context): TabDatabase {
             return instance ?: synchronized(this) {
                 instance ?: buildDatabase(context).also { instance = it }
@@ -115,7 +148,7 @@ abstract class TabDatabase : RoomDatabase() {
                 TabDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .allowMainThreadQueries()
                 .addCallback(object : RoomDatabase.Callback() {

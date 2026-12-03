@@ -1,8 +1,10 @@
 package app.lawnchair.categorization.learning
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import app.lawnchair.data.tab.TabDatabase
+import app.lawnchair.data.tab.entities.AppRenameEvent
 import app.lawnchair.data.tab.entities.UserOrganizationEvent
 import app.lawnchair.preferences.PreferenceManager
 import java.io.File
@@ -29,10 +31,12 @@ data class TrainingExportResult(
     val coOccurrenceClusterCount: Int,
     val payloadJson: String,
     val outputFile: File? = null,
+    val renameEventCount: Int = 0,
 )
 
 /**
- * Builds privacy-preserving, opt-in anonymized training payloads from [UserOrganizationEvent]s.
+ * Builds privacy-preserving, opt-in anonymized training payloads from [UserOrganizationEvent]s
+ * and optional non-personal [AppRenameEvent]s.
  *
  * Privacy guarantees:
  * 1. Strictly opt-in (`pref_autoCatAllowModelTraining` defaults to `false`).
@@ -40,8 +44,13 @@ data class TrainingExportResult(
  * 3. Canonical corrections include only `(package_name, android_category, predicted_category,
  *    chosen_category, provider, model)`.
  * 4. Custom folder organizations (`pref_autoCatAllowCustomOrgTraining`, separate opt-in, defaults
- *    to `false`) NEVER include user-typed folder names — only anonymous package co-occurrence
- *    clusters of 2+ apps grouped together, so personal folder names stay 100% on-device.
+ *    to `false`) strip user-typed folder names by default — exporting only anonymous package
+ *    co-occurrence clusters of 2+ apps. Only if the user additionally enables
+ *    [isFolderNameSharingEnabled] (defaults to `false`) is a PII-sanitized `custom_folder_name`
+ *    (<= 32 chars, no emails/phones/URLs/digits-only values) attached to a cluster.
+ * 5. Label rename sharing ([isRenameSharingEnabled], separate opt-in, defaults to `false`)
+ *    exports ONLY non-personal reasons (`overflow_wraps`, `abbreviation`, `cleaner_label`) and
+ *    NEVER exports `personal` renames.
  */
 class TrainingContributionExporter(
     private val context: Context,
@@ -51,27 +60,41 @@ class TrainingContributionExporter(
 
     suspend fun getPendingContributionCount(): Int = withContext(Dispatchers.IO) {
         if (!prefs.autoCatAllowModelTraining.get()) return@withContext 0
-        organizationDao.getUnexportedCount()
+        val orgCount = organizationDao.getUnexportedCount()
+        val renameCount = if (isRenameSharingEnabled(context)) {
+            runCatching {
+                TabDatabase.getInstance(context)
+                    .appRenameDao()
+                    .getUnexportedEvents(limit = 500)
+                    .count { it.reason in AppRenameEvent.EXPORTABLE_REASONS }
+            }.getOrDefault(0)
+        } else {
+            0
+        }
+        orgCount + renameCount
     }
 
     /**
-     * Builds an anonymized JSON payload from unexported [UserOrganizationEvent] rows without
-     * marking them exported yet (useful for previewing or auditing exact contents).
+     * Builds an anonymized JSON payload from unexported [UserOrganizationEvent] and eligible
+     * [AppRenameEvent] rows without marking them exported yet (useful for previewing or auditing
+     * exact contents).
      */
-    suspend fun buildAnonymizedBatch(
+    private suspend fun buildBatchInternal(
         limit: Int = 200,
         markAsExported: Boolean = false,
-    ): TrainingExportResult? = withContext(Dispatchers.IO) {
+    ): BuiltBatch? = withContext(Dispatchers.IO) {
         if (!prefs.autoCatAllowModelTraining.get()) {
             Log.d(TAG, "Skipping training export: opt-in toggle is disabled")
             return@withContext null
         }
 
         val events = organizationDao.getUnexportedEvents(limit)
-        if (events.isEmpty()) return@withContext null
-
         val includeCustomClusters = prefs.autoCatAllowCustomOrgTraining.get()
+        val includeFolderNames = includeCustomClusters && isFolderNameSharingEnabled(context)
+        val includeRenames = isRenameSharingEnabled(context)
+
         val consumedIds = mutableListOf<Int>()
+        val consumedRenameIds = mutableListOf<Int>()
 
         val canonicalArray = JSONArray()
         val canonicalEvents = events.filter {
@@ -91,7 +114,8 @@ class TrainingContributionExporter(
             consumedIds += ev.id
         }
 
-        // Custom folders are exported ONLY as folder-name-free co-occurrence clusters (>=2 apps)
+        // Custom folders are exported as co-occurrence clusters (>=2 apps), with folder names
+        // stripped unless the user explicitly opted into sanitized folder-name sharing.
         val clusterArray = JSONArray()
         if (includeCustomClusters) {
             val customEvents = events.filter {
@@ -101,6 +125,11 @@ class TrainingContributionExporter(
             for ((_, group) in grouped) {
                 val distinctApps = group.distinctBy { it.packageName }
                 if (distinctApps.size < 2) continue
+                val sanitizedFolderName = if (includeFolderNames) {
+                    sanitizeShareableFolderName(group.firstOrNull()?.targetFolder)
+                } else {
+                    null
+                }
                 clusterArray.put(
                     JSONObject().apply {
                         put(
@@ -111,13 +140,47 @@ class TrainingContributionExporter(
                             "android_categories",
                             JSONArray().apply { distinctApps.forEach { put(it.androidCategory) } },
                         )
+                        if (sanitizedFolderName != null) {
+                            put("custom_folder_name", sanitizedFolderName)
+                        }
                     },
                 )
                 group.forEach { consumedIds += it.id }
             }
         }
 
-        if (canonicalArray.length() == 0 && clusterArray.length() == 0) {
+        // Non-personal app label rename reasons (never exports REASON_PERSONAL; PII-sanitized)
+        val renameArray = JSONArray()
+        if (includeRenames) {
+            val renameEvents = runCatching {
+                TabDatabase.getInstance(context).appRenameDao().getUnexportedEvents(limit)
+            }.getOrDefault(emptyList())
+
+            for (ev in renameEvents) {
+                if (ev.reason == AppRenameEvent.REASON_PERSONAL) continue
+                if (ev.reason !in AppRenameEvent.EXPORTABLE_REASONS) continue
+                val safeCustom = sanitizeShareableLabel(ev.customLabel, MAX_SHARED_RENAME_LABEL_LENGTH)
+                    ?: continue
+                val safeOriginal = sanitizeShareableLabel(ev.originalLabel, MAX_SHARED_FOLDER_NAME_LENGTH)
+                    ?: continue
+                renameArray.put(
+                    JSONObject().apply {
+                        put("package_name", ev.packageName)
+                        put("original_label", safeOriginal)
+                        put("custom_label", safeCustom)
+                        put("original_length", ev.originalLength)
+                        put("custom_length", safeCustom.length)
+                        put("reason", ev.reason)
+                    },
+                )
+                consumedRenameIds += ev.id
+            }
+        }
+
+        if (canonicalArray.length() == 0 &&
+            clusterArray.length() == 0 &&
+            renameArray.length() == 0
+        ) {
             return@withContext null
         }
 
@@ -125,19 +188,47 @@ class TrainingContributionExporter(
             put("schema_version", SCHEMA_VERSION)
             put("canonical_corrections", canonicalArray)
             put("co_occurrence_clusters", clusterArray)
+            put("app_renames", renameArray)
         }
 
-        if (markAsExported && consumedIds.isNotEmpty()) {
-            organizationDao.markExported(consumedIds)
+        if (markAsExported) {
+            markConsumedIdsExported(consumedIds, consumedRenameIds)
         }
 
-        TrainingExportResult(
-            exportedEventCount = consumedIds.size,
-            canonicalCorrectionCount = canonicalArray.length(),
-            coOccurrenceClusterCount = clusterArray.length(),
-            payloadJson = root.toString(2),
+        BuiltBatch(
+            result = TrainingExportResult(
+                exportedEventCount = consumedIds.size + consumedRenameIds.size,
+                canonicalCorrectionCount = canonicalArray.length(),
+                coOccurrenceClusterCount = clusterArray.length(),
+                payloadJson = root.toString(2),
+                renameEventCount = renameArray.length(),
+            ),
+            consumedOrgIds = consumedIds,
+            consumedRenameIds = consumedRenameIds,
         )
     }
+
+    private data class BuiltBatch(
+        val result: TrainingExportResult,
+        val consumedOrgIds: List<Int>,
+        val consumedRenameIds: List<Int>,
+    )
+
+    private suspend fun markConsumedIdsExported(orgIds: List<Int>, renameIds: List<Int>) {
+        if (orgIds.isNotEmpty()) {
+            organizationDao.markExported(orgIds)
+        }
+        if (renameIds.isNotEmpty()) {
+            runCatching {
+                TabDatabase.getInstance(context).appRenameDao().markExported(renameIds)
+            }
+        }
+    }
+
+    suspend fun buildAnonymizedBatch(
+        limit: Int = 200,
+        markAsExported: Boolean = false,
+    ): TrainingExportResult? = buildBatchInternal(limit = limit, markAsExported = markAsExported)?.result
 
     /**
      * Writes an anonymized contribution batch to a local JSON file in app-private storage so the
@@ -146,35 +237,36 @@ class TrainingContributionExporter(
     suspend fun exportToLocalFile(
         markAsExported: Boolean = true,
     ): TrainingExportResult? = withContext(Dispatchers.IO) {
-        val batch = buildAnonymizedBatch(markAsExported = false) ?: return@withContext null
+        val built = buildBatchInternal(markAsExported = false) ?: return@withContext null
         val exportDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "training_exports")
         if (!exportDir.exists()) exportDir.mkdirs()
 
         val outFile = File(exportDir, "autocat_training_${System.currentTimeMillis()}.json")
-        outFile.writeText(batch.payloadJson)
+        outFile.writeText(built.result.payloadJson)
 
         if (markAsExported) {
-            buildAnonymizedBatch(markAsExported = true)
+            markConsumedIdsExported(built.consumedOrgIds, built.consumedRenameIds)
         }
 
         Log.i(
             TAG,
-            "Exported anonymized training batch (${batch.canonicalCorrectionCount} corrections, " +
-                "${batch.coOccurrenceClusterCount} co-occurrence clusters) -> ${outFile.absolutePath}",
+            "Exported anonymized training batch (${built.result.canonicalCorrectionCount} corrections, " +
+                "${built.result.coOccurrenceClusterCount} co-occurrence clusters, " +
+                "${built.result.renameEventCount} renames) -> ${outFile.absolutePath}",
         )
-        batch.copy(outputFile = outFile)
+        built.result.copy(outputFile = outFile)
     }
 
     /**
      * Uploads an anonymized batch using a caller-supplied [TrainingContributionUploader] and marks
-     * the events exported only if the upload succeeds.
+     * ONLY the exact exported event IDs after upload succeeds.
      */
     suspend fun uploadBatch(uploader: TrainingContributionUploader): TrainingExportResult? = withContext(Dispatchers.IO) {
-        val batch = buildAnonymizedBatch(markAsExported = false) ?: return@withContext null
-        val ok = runCatching { uploader.upload(batch.payloadJson) }.getOrDefault(false)
+        val built = buildBatchInternal(markAsExported = false) ?: return@withContext null
+        val ok = runCatching { uploader.upload(built.result.payloadJson) }.getOrDefault(false)
         if (ok) {
-            buildAnonymizedBatch(markAsExported = true)
-            batch
+            markConsumedIdsExported(built.consumedOrgIds, built.consumedRenameIds)
+            built.result
         } else {
             null
         }
@@ -182,6 +274,52 @@ class TrainingContributionExporter(
 
     companion object {
         private const val TAG = "TrainingContributionExporter"
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
+        private const val PREFS_NAME = AdaptiveSuggestionEngine.PREFS_NAME
+        private const val KEY_SHARE_FOLDER_NAMES = "training_share_folder_names"
+        private const val KEY_SHARE_RENAME_REASONS = "training_share_rename_reasons"
+        private const val MAX_SHARED_FOLDER_NAME_LENGTH = 32
+        private const val MAX_SHARED_RENAME_LABEL_LENGTH = 24
+
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+        private val URL_REGEX = Regex("(?i)(?:https?://|www\\.)\\S+")
+        private val PHONE_OR_LONG_DIGITS_REGEX = Regex("(?:\\+?\\d[\\d\\s().-]{5,}\\d|\\d{6,})")
+        private val DIGITS_AND_PUNCT_ONLY_REGEX = Regex("^[\\d\\s\\p{Punct}]+$")
+
+        private fun prefs(context: Context): SharedPreferences = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        fun isFolderNameSharingEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_SHARE_FOLDER_NAMES, false)
+
+        fun setFolderNameSharingEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_SHARE_FOLDER_NAMES, enabled).apply()
+        }
+
+        fun isRenameSharingEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_SHARE_RENAME_REASONS, false)
+
+        fun setRenameSharingEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_SHARE_RENAME_REASONS, enabled).apply()
+        }
+
+        /**
+         * Returns a trimmed, PII-filtered folder name safe for opt-in community taxonomy learning,
+         * or null if the folder name exceeds 32 characters or resembles personal identifiers
+         * (email, URL, phone number, or digits-only text).
+         */
+        fun sanitizeShareableFolderName(rawName: String?): String? = sanitizeShareableLabel(rawName, MAX_SHARED_FOLDER_NAME_LENGTH)
+
+        /**
+         * Returns a trimmed, PII-filtered label bounded to [maxLength] characters, or null if it
+         * is empty, exceeds [maxLength], or matches personal-identifier patterns.
+         */
+        fun sanitizeShareableLabel(rawLabel: String?, maxLength: Int): String? {
+            val clean = rawLabel?.trim()?.replace(MULTI_SPACE_REGEX, " ") ?: return null
+            if (clean.isEmpty() || clean.length > maxLength) return null
+            if (EMAIL_REGEX.containsMatchIn(clean)) return null
+            if (URL_REGEX.containsMatchIn(clean)) return null
+            if (PHONE_OR_LONG_DIGITS_REGEX.containsMatchIn(clean)) return null
+            if (DIGITS_AND_PUNCT_ONLY_REGEX.matches(clean)) return null
+            return clean
+        }
     }
 }
