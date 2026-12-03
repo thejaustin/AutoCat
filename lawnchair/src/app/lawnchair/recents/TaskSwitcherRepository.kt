@@ -26,6 +26,7 @@ import androidx.core.content.FileProvider
 import androidx.core.os.BundleCompat
 import app.lawnchair.backend.BackendSelector
 import app.lawnchair.backend.Capability
+import app.lawnchair.preferences.PreferenceManager
 import app.lawnchair.shizuku.ShizukuManager
 import app.lawnchair.shizuku.UserService
 import java.io.File
@@ -37,6 +38,32 @@ data class RecentTask(
     val component: ComponentName,
     val label: String,
     val icon: Drawable?,
+    val windowingMode: Int = 0,
+) {
+    val isPip: Boolean get() = windowingMode == WINDOWING_MODE_PINNED
+    val isPopup: Boolean get() = windowingMode == WINDOWING_MODE_FREEFORM
+    val isSplit: Boolean get() = windowingMode == WINDOWING_MODE_MULTI_WINDOW
+
+    companion object {
+        const val WINDOWING_MODE_PINNED = 2
+        const val WINDOWING_MODE_FREEFORM = 5
+        const val WINDOWING_MODE_MULTI_WINDOW = 6
+    }
+}
+
+enum class PowerActionMode {
+    DirectPlus,
+    ShellFallback,
+    Unavailable,
+}
+
+data class SwitcherCapabilities(
+    val forceStop: PowerActionMode = PowerActionMode.Unavailable,
+    val clearCache: PowerActionMode = PowerActionMode.Unavailable,
+    val cleanBackgroundRam: PowerActionMode = PowerActionMode.Unavailable,
+    val forceResizable: PowerActionMode = PowerActionMode.Unavailable,
+    val alwaysOnTop: PowerActionMode = PowerActionMode.Unavailable,
+    val openAsBubble: PowerActionMode = PowerActionMode.Unavailable,
 )
 
 /**
@@ -49,6 +76,7 @@ class TaskSwitcherRepository(private val context: Context) {
 
     private val shizuku = ShizukuManager.getInstance(context)
     private val selector = BackendSelector.getInstance(context)
+    private val prefs = PreferenceManager.getInstance(context)
     private val packageManager = context.packageManager
 
     sealed interface Availability {
@@ -89,17 +117,141 @@ class TaskSwitcherRepository(private val context: Context) {
         val result = service.getRecentTasks(MAX_TASKS, Process.myUserHandle().hashCode())
         val ids = result.getIntArray(UserService.KEY_TASK_IDS) ?: return@withContext emptyList()
         val components = result.getStringArray(UserService.KEY_COMPONENTS) ?: return@withContext emptyList()
+        val modes = result.getIntArray(UserService.KEY_WINDOWING_MODES)
         val homePackages = homePackages()
         ids.indices.mapNotNull { index ->
-            val component = ComponentName.unflattenFromString(components[index]) ?: return@mapNotNull null
+            val component = ComponentName.unflattenFromString(components.getOrNull(index).orEmpty())
+                ?: return@mapNotNull null
             if (component.packageName in homePackages) return@mapNotNull null
             RecentTask(
                 taskId = ids[index],
                 component = component,
                 label = loadLabel(component),
                 icon = loadIcon(component),
+                windowingMode = modes?.getOrNull(index) ?: 0,
             )
         }
+    }
+
+    /** Packages pinned by the user so swipe-to-dismiss and Clear all skip them. */
+    fun getLockedPackages(): Set<String> = prefs.switcherLockedPackages.get()
+        .split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+
+    fun isLocked(packageName: String): Boolean = packageName in getLockedPackages()
+
+    /** Toggles lock state for [packageName] and returns the new locked state. */
+    fun toggleLock(packageName: String): Boolean {
+        val updated = getLockedPackages().toMutableSet()
+        val nowLocked = if (packageName in updated) {
+            updated.remove(packageName)
+            false
+        } else {
+            updated.add(packageName)
+            true
+        }
+        prefs.switcherLockedPackages.set(updated.sorted().joinToString(","))
+        return nowLocked
+    }
+
+    /**
+     * Probes live ShizukuPlus and shell fallback availability so the UI can hide unsupported
+     * actions and label degraded shell fallbacks clearly. Never throws.
+     */
+    suspend fun resolveCapabilities(): SwitcherCapabilities = withContext(Dispatchers.IO) {
+        runCatching {
+            val plusActivityAlive = runCatching { selector.plusActivityClient()?.isAlive == true }.getOrDefault(false)
+            val plusWindowAlive = runCatching { selector.plusWindowClient()?.isAlive == true }.getOrDefault(false)
+            val hasShell = runCatching { selector.shellExecutor() != null }.getOrDefault(false)
+
+            val forceStop = when {
+                plusActivityAlive -> PowerActionMode.DirectPlus
+                hasShell -> PowerActionMode.ShellFallback
+                else -> PowerActionMode.Unavailable
+            }
+            val clearCache = when {
+                plusActivityAlive -> PowerActionMode.DirectPlus
+                hasShell && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> PowerActionMode.ShellFallback
+                else -> PowerActionMode.Unavailable
+            }
+            val activityPlusOnly = if (plusActivityAlive) PowerActionMode.DirectPlus else PowerActionMode.Unavailable
+            val windowPlusOnly = if (plusWindowAlive) PowerActionMode.DirectPlus else PowerActionMode.Unavailable
+
+            SwitcherCapabilities(
+                forceStop = forceStop,
+                clearCache = clearCache,
+                cleanBackgroundRam = activityPlusOnly,
+                forceResizable = windowPlusOnly,
+                alwaysOnTop = windowPlusOnly,
+                openAsBubble = windowPlusOnly,
+            )
+        }.getOrDefault(SwitcherCapabilities())
+    }
+
+    suspend fun forceStop(packageName: String): Boolean = withContext(Dispatchers.IO) {
+        val pkg = validatedPackage(packageName) ?: return@withContext false
+        runCatching {
+            val plusClient = selector.plusActivityClient()?.takeIf { it.isAlive }
+            if (plusClient != null && plusClient.deepForceStop(pkg)) {
+                Log.i(TAG, "forceStop $pkg via PlusActivityClient -> true")
+                return@runCatching true
+            }
+            val result = selector.shellExecutor()?.exec(listOf("am", "force-stop", pkg))
+            Log.i(TAG, "forceStop $pkg via shell -> ${result?.success} ${result?.error.orEmpty()}")
+            result?.success == true
+        }.getOrDefault(false)
+    }
+
+    suspend fun clearCache(packageName: String): Boolean = withContext(Dispatchers.IO) {
+        val pkg = validatedPackage(packageName) ?: return@withContext false
+        runCatching {
+            val plusClient = selector.plusActivityClient()?.takeIf { it.isAlive }
+            if (plusClient != null && plusClient.clearAppCache(pkg)) {
+                Log.i(TAG, "clearCache $pkg via PlusActivityClient -> true")
+                return@runCatching true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val result = selector.shellExecutor()?.exec(listOf("pm", "clear", "--cache-only", pkg))
+                Log.i(TAG, "clearCache $pkg via shell -> ${result?.success} ${result?.error.orEmpty()}")
+                return@runCatching result?.success == true
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    suspend fun cleanBackgroundRam(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val ok = selector.plusActivityClient()?.takeIf { it.isAlive }?.killAllBackgroundProcesses() == true
+            Log.i(TAG, "cleanBackgroundRam -> $ok")
+            ok
+        }.getOrDefault(false)
+    }
+
+    suspend fun forceResizable(packageName: String): Boolean = withContext(Dispatchers.IO) {
+        val pkg = validatedPackage(packageName) ?: return@withContext false
+        runCatching {
+            val ok = selector.plusWindowClient()?.takeIf { it.isAlive }?.forceResizable(pkg, true) == true
+            Log.i(TAG, "forceResizable $pkg -> $ok")
+            ok
+        }.getOrDefault(false)
+    }
+
+    suspend fun setAlwaysOnTop(taskId: Int, enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val ok = selector.plusWindowClient()?.takeIf { it.isAlive }?.setAlwaysOnTop(taskId, enabled) == true
+            Log.i(TAG, "setAlwaysOnTop task=$taskId enabled=$enabled -> $ok")
+            ok
+        }.getOrDefault(false)
+    }
+
+    suspend fun openAsBubble(taskId: Int): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val ok = selector.plusWindowClient()?.takeIf { it.isAlive }?.setAsBubble(taskId, true) == true
+            Log.i(TAG, "openAsBubble task=$taskId -> $ok")
+            ok
+        }.getOrDefault(false)
     }
 
     suspend fun loadThumbnail(taskId: Int): ImageBitmap? = withContext(Dispatchers.IO) {
@@ -237,11 +389,17 @@ class TaskSwitcherRepository(private val context: Context) {
             .getOrNull()
     }
 
+    private fun validatedPackage(packageName: String): String? = packageName.takeIf { it.matches(PACKAGE_NAME_REGEX) } ?: run {
+        Log.e(TAG, "Rejected invalid package name: $packageName")
+        null
+    }
+
     companion object {
         private const val TAG = "TaskSwitcherRepo"
         private const val MAX_TASKS = 30
         private const val KEY_WINDOWING_MODE = "android.activity.windowingMode"
-        private const val WINDOWING_MODE_FREEFORM = 5
+        private const val WINDOWING_MODE_FREEFORM = RecentTask.WINDOWING_MODE_FREEFORM
         private const val LENS_PACKAGE = "com.google.ar.lens"
+        private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_.]+$")
     }
 }

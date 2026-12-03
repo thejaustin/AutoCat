@@ -179,6 +179,18 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
 
     val switcherLongPress = StringPref("pref_switcherLongPress", "menu")
 
+    // OEM / theme preset: "pixel", "oneui", "oxygen", "hyperos", "slim"
+    val switcherThemePreset = StringPref("pref_switcherThemePreset", "pixel")
+
+    // Card size: "compact", "standard", "large"
+    val switcherCardSize = StringPref("pref_switcherCardSize", "standard")
+
+    // Quick search/filter toggle in the task switcher
+    val switcherShowSearch = BoolPref("pref_switcherShowSearch", true)
+
+    // Comma-separated package names pinned/locked in the task switcher so Clear all skips them
+    val switcherLockedPackages = StringPref("pref_switcherLockedPackages", "")
+
     private val fontCache = FontCache.INSTANCE.get(context)
     val fontWorkspace = FontPref("pref_workspaceFont", fontCache.uiText, recreate)
     val fontHeading = FontPref("pref_fontHeading", fontCache.uiRegular, recreate)

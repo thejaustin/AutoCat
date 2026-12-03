@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -52,7 +53,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -61,8 +66,11 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -108,6 +116,7 @@ import app.lawnchair.ui.theme.AutoCatTheme
 import com.android.launcher3.R
 import com.google.accompanist.drawablepainter.rememberDrawablePainter
 import kotlin.math.abs
+import kotlin.math.sign
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -118,6 +127,77 @@ private const val TAG = "TaskSwitcher"
 
 private enum class WindowMode { Split, Popup }
 private const val FLING_DISMISS_VELOCITY = 700f
+
+private data class SwitcherVisualStyle(
+    val themePreset: String,
+    val isSlim: Boolean,
+    val restingCorner: Dp,
+    val pressedCorner: Dp,
+    val widthScale: Float,
+    val startAlignedHeader: Boolean,
+    val cardSpacing: Dp,
+)
+
+private fun resolveVisualStyle(
+    themePreset: String,
+    cardSize: String,
+    isGrid: Boolean,
+    headerStylePref: String,
+): SwitcherVisualStyle {
+    val widthScale = when (cardSize) {
+        "compact" -> 0.84f
+        "large" -> 1.12f
+        else -> 1.0f
+    }
+    val isSlim = themePreset == "slim"
+    val (restingCorner, pressedCorner) = if (isGrid) {
+        when (themePreset) {
+            "oneui" -> 10.dp to 14.dp
+            "oxygen" -> 16.dp to 22.dp
+            "hyperos" -> 14.dp to 20.dp
+            "slim" -> 14.dp to 18.dp
+            else -> 10.dp to 14.dp
+        }
+    } else {
+        when (themePreset) {
+            "oneui" -> 12.dp to 16.dp
+            "oxygen" -> 22.dp to 28.dp
+            "hyperos" -> 20.dp to 26.dp
+            "slim" -> 16.dp to 20.dp
+            else -> 28.dp to 40.dp
+        }
+    }
+    val startAlignedHeader = isGrid ||
+        themePreset == "oneui" ||
+        themePreset == "oxygen" ||
+        themePreset == "hyperos" ||
+        headerStylePref == "oneui"
+    val cardSpacing = when (themePreset) {
+        "oxygen", "hyperos" -> 10.dp
+        else -> 8.dp
+    }
+    return SwitcherVisualStyle(
+        themePreset = themePreset,
+        isSlim = isSlim,
+        restingCorner = restingCorner,
+        pressedCorner = pressedCorner,
+        widthScale = widthScale,
+        startAlignedHeader = startAlignedHeader,
+        cardSpacing = cardSpacing,
+    )
+}
+
+private data class TaskPowerActions(
+    val capabilities: SwitcherCapabilities,
+    val alwaysOnTopTaskIds: Set<Int>,
+    val onToggleLock: (RecentTask) -> Unit,
+    val onForceStop: (RecentTask) -> Unit,
+    val onClearCache: (RecentTask) -> Unit,
+    val onForceResizable: (RecentTask) -> Unit,
+    val onToggleAlwaysOnTop: (RecentTask) -> Unit,
+    val onOpenAsBubble: (RecentTask) -> Unit,
+    val onCleanBackgroundRam: () -> Unit,
+)
 
 /**
  * AutoCat's own recents screen. It works without root by reading and controlling tasks
@@ -174,14 +254,42 @@ private fun TaskSwitcherScreen(
 ) {
     val scope = rememberCoroutineScope()
     val rootView = LocalView.current
+    val context = LocalContext.current
     // Mini mode only applies to the grid, where it moves the cards down to the thumb
-    val switcherPrefs0 = remember { PreferenceManager.getInstance(rootView.context) }
-    val gridLayout = remember { switcherPrefs0.switcherLayout.get() == "grid" }
+    val switcherPrefs = remember { PreferenceManager.getInstance(rootView.context) }
+    val gridLayout = remember { switcherPrefs.switcherLayout.get() == "grid" }
+    val themePreset = remember { switcherPrefs.switcherThemePreset.get() }
+    val cardSize = remember { switcherPrefs.switcherCardSize.get() }
+    val headerStylePref = remember { switcherPrefs.switcherHeaderStyle.get() }
+    val showSearch = remember { switcherPrefs.switcherShowSearch.get() }
+    val showOverflowPref = remember { switcherPrefs.switcherOverflowMenu.get() }
+    val visualStyle = remember(themePreset, cardSize, gridLayout, headerStylePref) {
+        resolveVisualStyle(themePreset, cardSize, gridLayout, headerStylePref)
+    }
+    val isFullScreenLayout = gridLayout || visualStyle.isSlim
     // A blurred backdrop needs less dimming to keep the cards readable
-    val scrimAlpha = remember { if (switcherPrefs0.switcherBlur.get() == "none") 0.55f else 0.32f }
+    val scrimAlpha = remember { if (switcherPrefs.switcherBlur.get() == "none") 0.55f else 0.32f }
     var availability by remember { mutableStateOf(repository.availability()) }
     var loading by remember { mutableStateOf(true) }
     val tasks = remember { mutableStateListOf<RecentTask>() }
+    var lockedPackages by remember { mutableStateOf(repository.getLockedPackages()) }
+    var capabilities by remember { mutableStateOf(SwitcherCapabilities()) }
+    var alwaysOnTopTaskIds by remember { mutableStateOf(emptySet<Int>()) }
+    var searchExpanded by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val visibleTasks by remember {
+        derivedStateOf {
+            val query = searchQuery.trim()
+            if (query.isEmpty()) {
+                tasks.toList()
+            } else {
+                tasks.filter { task ->
+                    task.label.contains(query, ignoreCase = true) ||
+                        task.component.packageName.contains(query, ignoreCase = true)
+                }
+            }
+        }
+    }
     val entry = remember { Animatable(0f) }
     val entrySpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     LaunchedEffect(Unit) { entry.animateTo(1f, entrySpec) }
@@ -189,15 +297,20 @@ private fun TaskSwitcherScreen(
     // Re-checked on resume, so granting Shizuku access in its dialog takes effect right away
     LifecycleResumeEffect(Unit) {
         availability = repository.availability()
+        lockedPackages = repository.getLockedPackages()
         onPauseOrDispose { }
     }
     LaunchedEffect(availability) {
         if (availability != TaskSwitcherRepository.Availability.Ready) {
+            capabilities = SwitcherCapabilities()
             loading = false
             return@LaunchedEffect
         }
         loading = true
         tasks.clear()
+        launch {
+            capabilities = repository.resolveCapabilities()
+        }
         // The Shizuku service can still be binding on the first open; retry before showing an empty list
         var loaded = repository.loadTasks()
         repeat(LOAD_RETRIES) {
@@ -208,6 +321,116 @@ private fun TaskSwitcherScreen(
         tasks.addAll(loaded.orEmpty())
         loading = false
     }
+
+    val clearAll: () -> Unit = {
+        val toRemove = tasks.filterNot { it.component.packageName in lockedPackages }
+        val hasLockedRemaining = toRemove.size < tasks.size
+        if (toRemove.isEmpty() && hasLockedRemaining) {
+            Toast.makeText(context, "All apps are locked", Toast.LENGTH_SHORT).show()
+        } else {
+            val removeSet = toRemove.toSet()
+            tasks.removeAll(removeSet)
+            scope.launch {
+                toRemove.forEach { repository.remove(it.taskId) }
+                if (hasLockedRemaining) {
+                    Toast.makeText(context, "Cleared unlocked apps", Toast.LENGTH_SHORT).show()
+                } else {
+                    onDismiss()
+                }
+            }
+        }
+    }
+    val powerActions = TaskPowerActions(
+        capabilities = capabilities,
+        alwaysOnTopTaskIds = alwaysOnTopTaskIds,
+        onToggleLock = { task ->
+            val nowLocked = repository.toggleLock(task.component.packageName)
+            lockedPackages = repository.getLockedPackages()
+            Toast.makeText(
+                context,
+                if (nowLocked) "Locked ${task.label}" else "Unlocked ${task.label}",
+                Toast.LENGTH_SHORT,
+            ).show()
+        },
+        onForceStop = { task ->
+            scope.launch {
+                val ok = repository.forceStop(task.component.packageName)
+                if (ok) {
+                    tasks.remove(task)
+                    Toast.makeText(context, "Force stopped ${task.label}", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Couldn't force stop ${task.label}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        },
+        onClearCache = { task ->
+            scope.launch {
+                val ok = repository.clearCache(task.component.packageName)
+                Toast.makeText(
+                    context,
+                    if (ok) "Cleared cache for ${task.label}" else "Couldn't clear cache",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        },
+        onForceResizable = { task ->
+            scope.launch {
+                val ok = repository.forceResizable(task.component.packageName)
+                Toast.makeText(
+                    context,
+                    if (ok) "Forced ${task.label} resizable" else "Couldn't force resizable",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        },
+        onToggleAlwaysOnTop = { task ->
+            scope.launch {
+                val nextEnabled = task.taskId !in alwaysOnTopTaskIds
+                val ok = repository.setAlwaysOnTop(task.taskId, nextEnabled)
+                if (ok) {
+                    alwaysOnTopTaskIds = if (nextEnabled) {
+                        alwaysOnTopTaskIds + task.taskId
+                    } else {
+                        alwaysOnTopTaskIds - task.taskId
+                    }
+                    Toast.makeText(
+                        context,
+                        if (nextEnabled) "Always on top enabled" else "Always on top disabled",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    Toast.makeText(context, "Couldn't update always on top", Toast.LENGTH_SHORT).show()
+                }
+            }
+        },
+        onOpenAsBubble = { task ->
+            scope.launch {
+                val ok = repository.openAsBubble(task.taskId)
+                if (ok) {
+                    Toast.makeText(context, "Opened ${task.label} as bubble", Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                } else {
+                    Toast.makeText(context, "Couldn't open as bubble", Toast.LENGTH_SHORT).show()
+                }
+            }
+        },
+        onCleanBackgroundRam = {
+            scope.launch {
+                val ok = repository.cleanBackgroundRam()
+                Toast.makeText(
+                    context,
+                    if (ok) "Cleaned background RAM" else "Couldn't clean background RAM",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        },
+    )
+    val showTopOverflow = !gridLayout &&
+        (showOverflowPref || capabilities.cleanBackgroundRam == PowerActionMode.DirectPlus)
+    val showTopBar = availability == TaskSwitcherRepository.Availability.Ready &&
+        !loading &&
+        tasks.isNotEmpty() &&
+        (showSearch || showTopOverflow)
 
     Box(
         modifier = modifier
@@ -222,7 +445,7 @@ private fun TaskSwitcherScreen(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            modifier = Modifier.then(if (gridLayout) Modifier.fillMaxSize() else Modifier).graphicsLayer {
+            modifier = Modifier.then(if (isFullScreenLayout) Modifier.fillMaxSize() else Modifier).graphicsLayer {
                 val t = entry.value
                 scaleX = 0.92f + 0.08f * t
                 scaleY = 0.92f + 0.08f * t
@@ -269,8 +492,6 @@ private fun TaskSwitcherScreen(
                             last = it
                         }
                     }
-                    val switcherPrefs = remember { PreferenceManager.getInstance(rootView.context) }
-                    val grid = gridLayout
                     val closeAllPill = remember { switcherPrefs.switcherCloseAllPill.get() }
                     val open: (RecentTask, IntRect) -> Unit = { task, bounds ->
                         scope.launch {
@@ -290,52 +511,79 @@ private fun TaskSwitcherScreen(
                             if (started) onDismiss()
                         }
                     }
-                    val clearAll: () -> Unit = {
-                        val removed = tasks.toList()
-                        tasks.clear()
-                        scope.launch {
-                            removed.forEach { repository.remove(it.taskId) }
-                            onDismiss()
-                        }
-                    }
                     Column(
-                        modifier = if (grid) Modifier.fillMaxSize() else Modifier,
+                        modifier = if (isFullScreenLayout) Modifier.fillMaxSize() else Modifier,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        if (grid) {
-                            TaskGrid(
-                                tasks = tasks,
-                                repository = repository,
-                                onOpen = open,
-                                onRemove = remove,
-                                onWindowMode = windowMode,
-                                rows = switcherPrefs.switcherGridRows.get().toIntOrNull()?.coerceIn(2, 3) ?: 2,
-                                mini = switcherPrefs.switcherMiniMode.get(),
-                                showPill = remember { switcherPrefs.switcherActiveAppsPill.get() },
-                                showClearAll = remember { switcherPrefs.switcherGridCloseAll.get() },
-                                swapPills = remember { switcherPrefs.switcherSwapPills.get() },
-                                showOverflow = remember { switcherPrefs.switcherOverflowMenu.get() },
-                                onClearAll = clearAll,
-                            )
-                        } else {
-                            TaskRow(
-                                tasks = tasks,
-                                repository = repository,
-                                listState = listState,
-                                onOpen = open,
-                                onRemove = remove,
-                                onWindowMode = windowMode,
-                                onClearAll = clearAll,
-                                showClearAll = !closeAllPill,
-                            )
-                            Spacer(modifier = Modifier.height(24.dp))
-                            ActionRow(
-                                repository = repository,
-                                focusedTask = tasks.getOrNull(focused),
-                                onDone = onDismiss,
-                            )
+                        when {
+                            visualStyle.isSlim -> {
+                                SlimTaskList(
+                                    tasks = visibleTasks,
+                                    repository = repository,
+                                    visualStyle = visualStyle,
+                                    lockedPackages = lockedPackages,
+                                    powerActions = powerActions,
+                                    onOpen = open,
+                                    onRemove = remove,
+                                    onWindowMode = windowMode,
+                                    onClearAll = clearAll,
+                                    topInset = if (showTopBar) 64.dp else 12.dp,
+                                )
+                            }
+
+                            gridLayout -> {
+                                TaskGrid(
+                                    tasks = visibleTasks,
+                                    repository = repository,
+                                    visualStyle = visualStyle,
+                                    lockedPackages = lockedPackages,
+                                    powerActions = powerActions,
+                                    onOpen = open,
+                                    onRemove = remove,
+                                    onWindowMode = windowMode,
+                                    rows = switcherPrefs.switcherGridRows.get().toIntOrNull()?.coerceIn(2, 3) ?: 2,
+                                    mini = switcherPrefs.switcherMiniMode.get(),
+                                    showPill = remember { switcherPrefs.switcherActiveAppsPill.get() },
+                                    showClearAll = remember { switcherPrefs.switcherGridCloseAll.get() },
+                                    swapPills = remember { switcherPrefs.switcherSwapPills.get() },
+                                    showOverflow = showOverflowPref,
+                                    onClearAll = clearAll,
+                                )
+                            }
+
+                            else -> {
+                                if (visibleTasks.isEmpty()) {
+                                    Text(
+                                        text = "No matching apps",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                } else {
+                                    TaskRow(
+                                        tasks = visibleTasks,
+                                        repository = repository,
+                                        listState = listState,
+                                        visualStyle = visualStyle,
+                                        lockedPackages = lockedPackages,
+                                        powerActions = powerActions,
+                                        onOpen = open,
+                                        onRemove = remove,
+                                        onWindowMode = windowMode,
+                                        onClearAll = clearAll,
+                                        showClearAll = !closeAllPill,
+                                    )
+                                    Spacer(modifier = Modifier.height(24.dp))
+                                    ActionRow(
+                                        repository = repository,
+                                        focusedTask = visibleTasks.getOrNull(focused),
+                                        lockedPackages = lockedPackages,
+                                        onToggleLock = powerActions.onToggleLock,
+                                        onDone = onDismiss,
+                                    )
+                                }
+                            }
                         }
-                        if (!grid && closeAllPill) {
+                        if (!isFullScreenLayout && closeAllPill) {
                             Spacer(modifier = Modifier.height(16.dp))
                             FilledTonalButton(
                                 onClick = clearAll,
@@ -352,6 +600,25 @@ private fun TaskSwitcherScreen(
                     }
                 }
             }
+        }
+        if (showTopBar) {
+            SwitcherTopBar(
+                showSearch = showSearch,
+                searchExpanded = searchExpanded,
+                searchQuery = searchQuery,
+                onSearchExpandedChange = { expanded ->
+                    searchExpanded = expanded
+                    if (!expanded) searchQuery = ""
+                },
+                onSearchQueryChange = { searchQuery = it },
+                showOverflow = showTopOverflow,
+                capabilities = capabilities,
+                onClearAll = clearAll,
+                onCleanBackgroundRam = powerActions.onCleanBackgroundRam,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = entry.value.coerceIn(0f, 1f) },
+            )
         }
     }
 }
@@ -398,7 +665,109 @@ private fun LazyListState.proximityToCenter(key: Any): Float {
     return (1f - distance / item.size.toFloat()).coerceIn(0f, 1f)
 }
 
-// Indices match recentActionOrder; Locked and Clear all have no button in this row
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SwitcherTopBar(
+    showSearch: Boolean,
+    searchExpanded: Boolean,
+    searchQuery: String,
+    onSearchExpandedChange: (Boolean) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    showOverflow: Boolean,
+    capabilities: SwitcherCapabilities,
+    onClearAll: () -> Unit,
+    onCleanBackgroundRam: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showSearch) {
+            if (searchExpanded) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    placeholder = { Text(text = "Filter apps...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(onClick = { onSearchExpandedChange(false) }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close search")
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                )
+            } else {
+                FilledTonalIconButton(
+                    onClick = { onSearchExpandedChange(true) },
+                    shapes = IconButtonDefaults.shapes(),
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Search recent apps")
+                }
+            }
+        }
+        if (showOverflow) {
+            if (showSearch) {
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            var overflowOpen by remember { mutableStateOf(false) }
+            Box {
+                FilledTonalIconButton(
+                    onClick = { overflowOpen = true },
+                    shapes = IconButtonDefaults.shapes(),
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = null)
+                }
+                DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                    if (capabilities.cleanBackgroundRam == PowerActionMode.DirectPlus) {
+                        DropdownMenuItem(
+                            text = { Text("Clean Background RAM") },
+                            onClick = {
+                                overflowOpen = false
+                                onCleanBackgroundRam()
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.recents_clear_all)) },
+                        onClick = {
+                            overflowOpen = false
+                            onClearAll()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.switcher_settings)) },
+                        onClick = {
+                            overflowOpen = false
+                            runCatching {
+                                context.startActivity(
+                                    Intent(context, PreferenceActivity::class.java)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// Indices match recentActionOrder; Clear all is handled separately
 private enum class SwitcherAction { Screenshot, Share, Lens, Locked, ClearAll }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -406,6 +775,8 @@ private enum class SwitcherAction { Screenshot, Share, Lens, Locked, ClearAll }
 private fun ActionRow(
     repository: TaskSwitcherRepository,
     focusedTask: RecentTask?,
+    lockedPackages: Set<String>,
+    onToggleLock: (RecentTask) -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -418,6 +789,7 @@ private fun ActionRow(
             if (prefs.recentsActionScreenshot.get()) add(SwitcherAction.Screenshot)
             if (prefs.recentsActionShare.get()) add(SwitcherAction.Share)
             if (prefs.recentsActionLens.get() && repository.isLensAvailable()) add(SwitcherAction.Lens)
+            if (prefs.recentsActionLocked.get()) add(SwitcherAction.Locked)
         }
         val order = prefs.recentActionOrder.get().split(",").mapNotNull { it.toIntOrNull() }
         order.mapNotNull { SwitcherAction.entries.getOrNull(it) }.filter { it in enabled }
@@ -428,41 +800,63 @@ private fun ActionRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         actions.forEach { action ->
-            val label = stringResource(
-                when (action) {
-                    SwitcherAction.Screenshot -> R.string.action_screenshot
-                    SwitcherAction.Share -> R.string.action_share
-                    SwitcherAction.Lens -> R.string.action_lens
-                    else -> R.string.recents_clear_all
-                },
-            )
-            val failed = stringResource(R.string.task_switcher_action_failed)
-            val icon = when (action) {
-                SwitcherAction.Screenshot -> R.drawable.ic_screenshot
-                SwitcherAction.Share -> R.drawable.ic_share
-                SwitcherAction.Lens -> R.drawable.ic_lens
-                else -> R.drawable.ic_clear_all_recents
-            }
-            FilledTonalButton(
-                onClick = {
-                    val id = task?.taskId ?: return@FilledTonalButton
-                    scope.launch {
-                        val ok = when (action) {
-                            SwitcherAction.Screenshot -> repository.saveScreenshot(id)
-                            SwitcherAction.Share -> repository.shareSnapshot(id, lens = false)
-                            else -> repository.shareSnapshot(id, lens = true)
+            if (action == SwitcherAction.Locked) {
+                val isLocked = task != null && task.component.packageName in lockedPackages
+                FilledTonalButton(
+                    onClick = { task?.let(onToggleLock) },
+                    shapes = ButtonDefaults.shapes(),
+                    enabled = task != null,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isLocked) "Unlock" else "Lock",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                val label = stringResource(
+                    when (action) {
+                        SwitcherAction.Screenshot -> R.string.action_screenshot
+                        SwitcherAction.Share -> R.string.action_share
+                        SwitcherAction.Lens -> R.string.action_lens
+                        else -> R.string.recents_clear_all
+                    },
+                )
+                val failed = stringResource(R.string.task_switcher_action_failed)
+                val icon = when (action) {
+                    SwitcherAction.Screenshot -> R.drawable.ic_screenshot
+                    SwitcherAction.Share -> R.drawable.ic_share
+                    SwitcherAction.Lens -> R.drawable.ic_lens
+                    else -> R.drawable.ic_clear_all_recents
+                }
+                FilledTonalButton(
+                    onClick = {
+                        val id = task?.taskId ?: return@FilledTonalButton
+                        scope.launch {
+                            val ok = when (action) {
+                                SwitcherAction.Screenshot -> repository.saveScreenshot(id)
+                                SwitcherAction.Share -> repository.shareSnapshot(id, lens = false)
+                                else -> repository.shareSnapshot(id, lens = true)
+                            }
+                            if (ok) onDone() else Toast.makeText(context, failed, Toast.LENGTH_SHORT).show()
                         }
-                        if (ok) onDone() else Toast.makeText(context, failed, Toast.LENGTH_SHORT).show()
-                    }
-                },
-                // Shape morphs on press, like the grid cards
-                shapes = ButtonDefaults.shapes(),
-                enabled = task != null,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Icon(painter = painterResource(icon), contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(text = label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    },
+                    // Shape morphs on press, like the grid cards
+                    shapes = ButtonDefaults.shapes(),
+                    enabled = task != null,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(painter = painterResource(icon), contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(text = label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
             }
         }
     }
@@ -474,6 +868,9 @@ private fun TaskRow(
     tasks: List<RecentTask>,
     repository: TaskSwitcherRepository,
     listState: LazyListState,
+    visualStyle: SwitcherVisualStyle,
+    lockedPackages: Set<String>,
+    powerActions: TaskPowerActions,
     onOpen: (RecentTask, IntRect) -> Unit,
     onRemove: (RecentTask) -> Unit,
     onWindowMode: (RecentTask, WindowMode) -> Unit,
@@ -482,9 +879,11 @@ private fun TaskRow(
     modifier: Modifier = Modifier,
 ) {
     val screenWidth = LocalConfiguration.current.screenWidthDp
-    val cardWidth = (screenWidth * 0.62f).dp
+    val cardWidth = (screenWidth * 0.62f * visualStyle.widthScale)
+        .coerceIn(screenWidth * 0.44f, screenWidth * 0.82f)
+        .dp
     // Centres the first and last card, like the Pixel switcher
-    val edge = ((screenWidth - cardWidth.value) / 2f).dp
+    val edge = ((screenWidth - cardWidth.value) / 2f).coerceAtLeast(16f).dp
     // Tasks are newest first; reversing puts the newest on the right with older ones to its left
     LazyRow(
         modifier = modifier.fillMaxWidth(),
@@ -492,12 +891,15 @@ private fun TaskRow(
         reverseLayout = true,
         flingBehavior = rememberSnapFlingBehavior(listState),
         contentPadding = PaddingValues(horizontal = edge),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(visualStyle.cardSpacing),
     ) {
         items(tasks, key = { it.taskId }) { task ->
             TaskCard(
                 task = task,
                 repository = repository,
+                visualStyle = visualStyle,
+                isLocked = task.component.packageName in lockedPackages,
+                powerActions = powerActions,
                 onOpen = { bounds -> onOpen(task, bounds) },
                 onRemove = { onRemove(task) },
                 onWindowMode = { mode -> onWindowMode(task, mode) },
@@ -540,6 +942,9 @@ private fun TaskRow(
 private fun TaskGrid(
     tasks: List<RecentTask>,
     repository: TaskSwitcherRepository,
+    visualStyle: SwitcherVisualStyle,
+    lockedPackages: Set<String>,
+    powerActions: TaskPowerActions,
     onOpen: (RecentTask, IntRect) -> Unit,
     onRemove: (RecentTask) -> Unit,
     onWindowMode: (RecentTask, WindowMode) -> Unit,
@@ -563,44 +968,59 @@ private fun TaskGrid(
             0.62f
         }
         ).dp
-    // At most 8dp between cards, per the M3 card spec, rather than the denser-than-needed 16dp
-    val spacing = 8.dp
+    val spacing = visualStyle.cardSpacing
     val labelHeight = 48.dp
     val footer = 64.dp
     val fittedWidth = ((budget - spacing * (rows - 1)) / rows - labelHeight) * THUMBNAIL_ASPECT
-    val cardWidth = minOf(fittedWidth, (config.screenWidthDp * 0.29f).dp)
+    val maxBudget = (config.screenHeightDp * 0.82f).dp
+    val maxFittedWidth = ((maxBudget - spacing * (rows - 1)) / rows - labelHeight) * THUMBNAIL_ASPECT
+    val baseWidth = minOf(fittedWidth, (config.screenWidthDp * 0.29f).dp)
+    val cardWidth = (baseWidth * visualStyle.widthScale)
+        .coerceAtMost(minOf(maxFittedWidth, (config.screenWidthDp * 0.42f).dp))
     val rowHeight = cardWidth / THUMBNAIL_ASPECT + labelHeight
     val gridHeight = rowHeight * rows + spacing * (rows - 1)
     val pillContainer = MaterialTheme.colorScheme.secondaryContainer
     val pillContent = MaterialTheme.colorScheme.onSecondaryContainer
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        LazyHorizontalGrid(
-            rows = GridCells.Fixed(rows),
-            reverseLayout = true,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = (maxHeight - footer - gridHeight).coerceAtLeast(0.dp),
-                bottom = footer,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(spacing),
-            verticalArrangement = Arrangement.spacedBy(spacing),
-        ) {
-            items(tasks, key = { it.taskId }) { task ->
-                TaskCard(
-                    task = task,
-                    repository = repository,
-                    onOpen = { bounds -> onOpen(task, bounds) },
-                    onRemove = { onRemove(task) },
-                    onWindowMode = { mode -> onWindowMode(task, mode) },
-                    centerProximity = { 1f },
-                    startAligned = true,
-                    iconOnly = cardWidth < ICON_ONLY_WIDTH,
-                    modifier = Modifier
-                        .width(cardWidth)
-                        .animateItem(),
-                )
+        if (tasks.isEmpty()) {
+            Text(
+                text = "No matching apps",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        } else {
+            LazyHorizontalGrid(
+                rows = GridCells.Fixed(rows),
+                reverseLayout = true,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = (maxHeight - footer - gridHeight).coerceAtLeast(0.dp),
+                    bottom = footer,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                items(tasks, key = { it.taskId }) { task ->
+                    TaskCard(
+                        task = task,
+                        repository = repository,
+                        visualStyle = visualStyle,
+                        isLocked = task.component.packageName in lockedPackages,
+                        powerActions = powerActions,
+                        onOpen = { bounds -> onOpen(task, bounds) },
+                        onRemove = { onRemove(task) },
+                        onWindowMode = { mode -> onWindowMode(task, mode) },
+                        centerProximity = { 1f },
+                        startAligned = true,
+                        iconOnly = cardWidth < ICON_ONLY_WIDTH,
+                        modifier = Modifier
+                            .width(cardWidth)
+                            .animateItem(),
+                    )
+                }
             }
         }
         val countPill: @Composable (Modifier) -> Unit = { m ->
@@ -642,6 +1062,15 @@ private fun TaskGrid(
                     Icon(Icons.Rounded.MoreVert, contentDescription = null)
                 }
                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    if (powerActions.capabilities.cleanBackgroundRam == PowerActionMode.DirectPlus) {
+                        DropdownMenuItem(
+                            text = { Text("Clean Background RAM") },
+                            onClick = {
+                                open = false
+                                powerActions.onCleanBackgroundRam()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.recents_clear_all)) },
                         onClick = {
@@ -680,10 +1109,450 @@ private fun TaskGrid(
     }
 }
 
+/** Compact one-handed vertical list layout for the "slim" theme preset. */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SlimTaskList(
+    tasks: List<RecentTask>,
+    repository: TaskSwitcherRepository,
+    visualStyle: SwitcherVisualStyle,
+    lockedPackages: Set<String>,
+    powerActions: TaskPowerActions,
+    onOpen: (RecentTask, IntRect) -> Unit,
+    onRemove: (RecentTask) -> Unit,
+    onWindowMode: (RecentTask, WindowMode) -> Unit,
+    onClearAll: () -> Unit,
+    topInset: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(top = topInset),
+    ) {
+        if (tasks.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "No matching apps",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(visualStyle.cardSpacing),
+            ) {
+                items(tasks, key = { it.taskId }) { task ->
+                    SlimTaskRow(
+                        task = task,
+                        repository = repository,
+                        visualStyle = visualStyle,
+                        isLocked = task.component.packageName in lockedPackages,
+                        powerActions = powerActions,
+                        onOpen = { bounds -> onOpen(task, bounds) },
+                        onRemove = { onRemove(task) },
+                        onWindowMode = { mode -> onWindowMode(task, mode) },
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = null,
+                            placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+                            fadeOutSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+                        ),
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.switcher_active_apps, tasks.size),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+            FilledTonalButton(
+                onClick = onClearAll,
+                shapes = ButtonDefaults.shapes(
+                    shape = CircleShape,
+                    pressedShape = RoundedCornerShape(12.dp),
+                ),
+                modifier = Modifier.height(40.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(text = stringResource(R.string.recents_clear_all), style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SlimTaskRow(
+    task: RecentTask,
+    repository: TaskSwitcherRepository,
+    visualStyle: SwitcherVisualStyle,
+    isLocked: Boolean,
+    powerActions: TaskPowerActions,
+    onOpen: (IntRect) -> Unit,
+    onRemove: () -> Unit,
+    onWindowMode: (WindowMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val prefs = remember { PreferenceManager.getInstance(view.context) }
+    val longPress = remember { prefs.switcherLongPress.get() }
+    var bounds by remember { mutableStateOf(IntRect.Zero) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val dismissThreshold = with(LocalDensity.current) { 120.dp.toPx() }
+    val offsetX = remember { Animatable(0f) }
+    val returnSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    var rawOffset by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
+    var crossedThreshold by remember { mutableStateOf(false) }
+    val dragState = rememberDraggableState { delta ->
+        val next = rawOffset + delta
+        rawOffset = next
+        val crossed = abs(next) > dismissThreshold
+        if (crossed != crossedThreshold) {
+            crossedThreshold = crossed
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+    val pressSource = remember { MutableInteractionSource() }
+    val pressed by pressSource.collectIsPressedAsState()
+    val corner by animateDpAsState(
+        targetValue = if (pressed) visualStyle.pressedCorner else visualStyle.restingCorner,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "slim row corner",
+    )
+    val iconSize = (36f * visualStyle.widthScale).coerceIn(28f, 44f).dp
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val x = if (dragging) rawOffset else offsetX.value
+                translationX = x
+                alpha = 1f - (abs(x) / (dismissThreshold * 2.5f)).coerceAtMost(if (dismissing) 1f else 0.8f)
+            }
+            .draggable(
+                state = dragState,
+                orientation = Orientation.Horizontal,
+                enabled = !dismissing,
+                onDragStarted = {
+                    rawOffset = offsetX.value
+                    dragging = true
+                    offsetX.stop()
+                },
+                onDragStopped = { velocity ->
+                    crossedThreshold = false
+                    offsetX.snapTo(rawOffset)
+                    dragging = false
+                    val flingDismiss = abs(velocity) > FLING_DISMISS_VELOCITY
+                    val dismiss = flingDismiss || abs(rawOffset) > dismissThreshold
+                    if (dismiss && isLocked) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        Toast.makeText(view.context, "App is locked", Toast.LENGTH_SHORT).show()
+                        offsetX.animateTo(0f, returnSpec, velocity)
+                        rawOffset = 0f
+                    } else if (dismiss) {
+                        dismissing = true
+                        val direction = when {
+                            velocity != 0f -> sign(velocity)
+                            rawOffset != 0f -> sign(rawOffset)
+                            else -> 1f
+                        }
+                        var removed = false
+                        offsetX.animateTo(direction * dismissThreshold * 5f, DismissSpring, velocity) {
+                            if (!removed && abs(value) > dismissThreshold * 2f) {
+                                removed = true
+                                onRemove()
+                            }
+                        }
+                        if (!removed) onRemove()
+                    } else {
+                        offsetX.animateTo(0f, returnSpec, velocity)
+                        rawOffset = 0f
+                    }
+                },
+            )
+            .onGloballyPositioned { coords ->
+                val rect = coords.boundsInWindow()
+                bounds = IntRect(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt())
+            }
+            .clip(RoundedCornerShape(corner))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f))
+            .combinedClickable(
+                interactionSource = pressSource,
+                indication = null,
+                onClickLabel = "Open ${task.label}",
+                onClick = { onOpen(bounds) },
+                onLongClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    when (longPress) {
+                        "split" -> onWindowMode(WindowMode.Split)
+                        "popup" -> onWindowMode(WindowMode.Popup)
+                        "appinfo" -> repository.openAppInfo(task)
+                        else -> menuOpen = true
+                    }
+                },
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        task.icon?.let { icon ->
+            Image(
+                painter = rememberDrawablePainter(icon),
+                contentDescription = null,
+                modifier = Modifier.size(iconSize),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = task.label,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val hasWindowBadge = windowingBadgeLabel(task) != null
+            if (hasWindowBadge || isLocked) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WindowingModeBadge(task = task)
+                    if (isLocked) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Locked",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Locked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        IconButton(
+            onClick = { powerActions.onToggleLock(task) },
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                imageVector = if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                contentDescription = if (isLocked) "Unlock" else "Lock",
+                tint = if (isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Box {
+            IconButton(
+                onClick = { menuOpen = true },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Task options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            TaskActionMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                task = task,
+                repository = repository,
+                isLocked = isLocked,
+                powerActions = powerActions,
+                onWindowMode = onWindowMode,
+                onRemove = onRemove,
+            )
+        }
+        IconButton(
+            onClick = {
+                if (isLocked) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    Toast.makeText(view.context, "App is locked", Toast.LENGTH_SHORT).show()
+                } else {
+                    onRemove()
+                }
+            },
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.accessibility_close),
+                tint = if (isLocked) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+private fun windowingBadgeLabel(task: RecentTask): String? = when {
+    task.isSplit -> "Split"
+    task.isPopup -> "Pop-up"
+    task.isPip -> "PiP"
+    else -> null
+}
+
+@Composable
+private fun WindowingModeBadge(
+    task: RecentTask,
+    modifier: Modifier = Modifier,
+) {
+    val label = windowingBadgeLabel(task) ?: return
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onTertiaryContainer,
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.92f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun TaskActionMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    task: RecentTask,
+    repository: TaskSwitcherRepository,
+    isLocked: Boolean,
+    powerActions: TaskPowerActions,
+    onWindowMode: (WindowMode) -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val caps = powerActions.capabilities
+    val isAlwaysOnTop = task.taskId in powerActions.alwaysOnTopTaskIds
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+    ) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.app_info_drop_target_label)) },
+            onClick = {
+                onDismissRequest()
+                repository.openAppInfo(task)
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.switcher_split_screen)) },
+            onClick = {
+                onDismissRequest()
+                onWindowMode(WindowMode.Split)
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.switcher_popup_view)) },
+            onClick = {
+                onDismissRequest()
+                onWindowMode(WindowMode.Popup)
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(if (isLocked) "Unlock" else "Lock") },
+            onClick = {
+                onDismissRequest()
+                powerActions.onToggleLock(task)
+            },
+        )
+        if (caps.forceStop != PowerActionMode.Unavailable) {
+            val label = if (caps.forceStop == PowerActionMode.ShellFallback) "Force Stop (Shell)" else "Force Stop"
+            DropdownMenuItem(
+                text = { Text(label) },
+                onClick = {
+                    onDismissRequest()
+                    powerActions.onForceStop(task)
+                },
+            )
+        }
+        if (caps.clearCache != PowerActionMode.Unavailable) {
+            val label = if (caps.clearCache == PowerActionMode.ShellFallback) "Clear Cache (Shell)" else "Clear Cache"
+            DropdownMenuItem(
+                text = { Text(label) },
+                onClick = {
+                    onDismissRequest()
+                    powerActions.onClearCache(task)
+                },
+            )
+        }
+        if (caps.forceResizable == PowerActionMode.DirectPlus) {
+            DropdownMenuItem(
+                text = { Text("Force Resizable") },
+                onClick = {
+                    onDismissRequest()
+                    powerActions.onForceResizable(task)
+                },
+            )
+        }
+        if (caps.alwaysOnTop == PowerActionMode.DirectPlus) {
+            DropdownMenuItem(
+                text = { Text(if (isAlwaysOnTop) "Disable Always on Top" else "Always on Top") },
+                onClick = {
+                    onDismissRequest()
+                    powerActions.onToggleAlwaysOnTop(task)
+                },
+            )
+        }
+        if (caps.openAsBubble == PowerActionMode.DirectPlus) {
+            DropdownMenuItem(
+                text = { Text("Open as Bubble") },
+                onClick = {
+                    onDismissRequest()
+                    powerActions.onOpenAsBubble(task)
+                },
+            )
+        }
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.accessibility_close)) },
+            onClick = {
+                onDismissRequest()
+                onRemove()
+            },
+        )
+    }
+}
+
 @Composable
 private fun TaskCard(
     task: RecentTask,
     repository: TaskSwitcherRepository,
+    visualStyle: SwitcherVisualStyle,
+    isLocked: Boolean,
+    powerActions: TaskPowerActions,
     onOpen: (IntRect) -> Unit,
     onRemove: () -> Unit,
     onWindowMode: (WindowMode) -> Unit,
@@ -694,7 +1563,7 @@ private fun TaskCard(
 ) {
     val view = LocalView.current
     val prefs = remember { PreferenceManager.getInstance(view.context) }
-    val oneUiHeader = remember { startAligned || prefs.switcherHeaderStyle.get() == "oneui" }
+    val oneUiHeader = remember(startAligned, visualStyle) { startAligned || visualStyle.startAlignedHeader }
     val showLabel = remember { prefs.switcherShowLabel.get() } && !iconOnly
     val longPress = remember { prefs.switcherLongPress.get() }
     var bounds by remember { mutableStateOf(IntRect.Zero) }
@@ -756,8 +1625,13 @@ private fun TaskCard(
                     val flingUp = velocity < -FLING_DISMISS_VELOCITY
                     val flingDown = velocity > FLING_DISMISS_VELOCITY
                     val dismiss = flingUp || (!flingDown && rawOffset < -dismissThreshold)
-                    Log.i(TAG, "drag stop velocity=$velocity offset=$rawOffset dismiss=$dismiss")
-                    if (dismiss) {
+                    Log.i(TAG, "drag stop velocity=$velocity offset=$rawOffset dismiss=$dismiss locked=$isLocked")
+                    if (dismiss && isLocked) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        Toast.makeText(view.context, "App is locked", Toast.LENGTH_SHORT).show()
+                        offsetY.animateTo(0f, returnSpec, velocity)
+                        rawOffset = 0f
+                    } else if (dismiss) {
                         // Same spring AOSP's overview uses for dismissed tasks, seeded with the flick's velocity
                         dismissing = true
                         var removed = false
@@ -779,7 +1653,11 @@ private fun TaskCard(
             .semantics {
                 customActions = listOf(
                     CustomAccessibilityAction("$closeLabel ${task.label}") {
-                        onRemove()
+                        if (isLocked) {
+                            Toast.makeText(view.context, "App is locked", Toast.LENGTH_SHORT).show()
+                        } else {
+                            onRemove()
+                        }
                         true
                     },
                 )
@@ -802,7 +1680,9 @@ private fun TaskCard(
                         contentDescription = null,
                         modifier = Modifier.size(if (startAligned) 24.dp else 22.dp),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    if (showLabel || isLocked) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                 }
                 if (showLabel) {
                     Text(
@@ -811,46 +1691,37 @@ private fun TaskCard(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (isLocked) {
+                    if (showLabel) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Locked",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.app_info_drop_target_label)) },
-                    onClick = {
-                        menuOpen = false
-                        repository.openAppInfo(task)
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.switcher_split_screen)) },
-                    onClick = {
-                        menuOpen = false
-                        onWindowMode(WindowMode.Split)
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.switcher_popup_view)) },
-                    onClick = {
-                        menuOpen = false
-                        onWindowMode(WindowMode.Popup)
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.accessibility_close)) },
-                    onClick = {
-                        menuOpen = false
-                        onRemove()
-                    },
-                )
-            }
+            TaskActionMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                task = task,
+                repository = repository,
+                isLocked = isLocked,
+                powerActions = powerActions,
+                onWindowMode = onWindowMode,
+                onRemove = onRemove,
+            )
         }
         val pressSource = remember { MutableInteractionSource() }
         val pressed by pressSource.collectIsPressedAsState()
         // Shape morphs on press: a small M3 Expressive touch
         val corner by animateDpAsState(
-            // Small grid cards get One UI's tighter corners; the big carousel card keeps the rounder shape
-            targetValue = if (startAligned) (if (pressed) 14.dp else 10.dp) else (if (pressed) 40.dp else 28.dp),
+            targetValue = if (pressed) visualStyle.pressedCorner else visualStyle.restingCorner,
             animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
             label = "card corner",
         )
@@ -908,6 +1779,12 @@ private fun TaskCard(
                     }
                 }
             }
+            WindowingModeBadge(
+                task = task,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+            )
         }
     }
 }

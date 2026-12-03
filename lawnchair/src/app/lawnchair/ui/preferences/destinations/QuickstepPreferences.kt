@@ -94,6 +94,31 @@ fun QuickstepPreferences(
         val recentsTranslucentBackground by prefs.recentsTranslucentBackground.observeAsState()
         PreferenceGroup(heading = stringResource(id = R.string.switcher_group_label)) {
             ListPreference(
+                adapter = prefs.switcherThemePreset.getAdapter(),
+                entries = listOf(
+                    ListPreferenceEntry("pixel") { "Pixel (Material 3 Expressive)" },
+                    ListPreferenceEntry("oneui") { "One UI (Samsung)" },
+                    ListPreferenceEntry("oxygen") { "OxygenOS / ColorOS" },
+                    ListPreferenceEntry("hyperos") { "HyperOS" },
+                    ListPreferenceEntry("slim") { "Slim List (Compact)" },
+                ),
+                label = "Switcher theme preset",
+            )
+            ListPreference(
+                adapter = prefs.switcherCardSize.getAdapter(),
+                entries = listOf(
+                    ListPreferenceEntry("compact") { "Compact" },
+                    ListPreferenceEntry("standard") { "Standard" },
+                    ListPreferenceEntry("large") { "Large" },
+                ),
+                label = "Card size",
+            )
+            SwitchPreference(
+                adapter = prefs.switcherShowSearch.getAdapter(),
+                label = "Quick search in switcher",
+                description = "Show a search toggle to filter open apps by name.",
+            )
+            ListPreference(
                 adapter = prefs.switcherLayout.getAdapter(),
                 entries = listOf(
                     ListPreferenceEntry("carousel") { stringResource(R.string.switcher_layout_carousel) },
