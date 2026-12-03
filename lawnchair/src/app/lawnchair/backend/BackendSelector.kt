@@ -53,6 +53,12 @@ class BackendSelector(context: Context) {
     /** Cached Plus window binder; dropped when it or the Shizuku server dies. */
     @Volatile private var plusWindow: PlusWindowClient? = null
 
+    /** Cached Plus status bar governor binder; dropped when it or the Shizuku server dies. */
+    @Volatile private var plusStatusBarClient: PlusStatusBarClient? = null
+
+    /** Cached Plus network governor binder; dropped when it or the Shizuku server dies. */
+    @Volatile private var plusNetworkClient: PlusNetworkClient? = null
+
     init {
         // A new or dead server may be a different flavour of Shizuku
         Shizuku.addBinderReceivedListener {
@@ -73,6 +79,8 @@ class BackendSelector(context: Context) {
         plusActivity = null
         plusPackage = null
         plusWindow = null
+        plusStatusBarClient = null
+        plusNetworkClient = null
     }
 
     /** Warms the root and Plus caches off the main thread so the next [resolveNow] sees them. */
@@ -278,6 +286,38 @@ class BackendSelector(context: Context) {
                 val client = PlusWindowClient.obtain() ?: return@runCatching null
                 client.linkToDeath { if (plusWindow === client) plusWindow = null }
                 plusWindow = client
+                client
+            }.getOrNull()
+        }
+    }
+
+    /** Cached Plus status bar governor binder (expandSettings/collapse/clickTile), or null if unavailable or disabled. */
+    suspend fun plusStatusBar(): PlusStatusBarClient? {
+        if (!isPlusAllowedByPolicy()) return null
+        plusStatusBarClient?.let { if (it.isAlive) return it }
+        plusStatusBarClient = null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                if (!isAvailable(Backend.ShizukuPlus)) return@runCatching null
+                val client = PlusStatusBarClient.obtain() ?: return@runCatching null
+                client.linkToDeath { if (plusStatusBarClient === client) plusStatusBarClient = null }
+                plusStatusBarClient = client
+                client
+            }.getOrNull()
+        }
+    }
+
+    /** Cached Plus network governor binder (restrictAppNetwork/isAppNetworkRestricted/setPrivateDns), or null if unavailable or disabled. */
+    suspend fun plusNetwork(): PlusNetworkClient? {
+        if (!isPlusAllowedByPolicy()) return null
+        plusNetworkClient?.let { if (it.isAlive) return it }
+        plusNetworkClient = null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                if (!isAvailable(Backend.ShizukuPlus)) return@runCatching null
+                val client = PlusNetworkClient.obtain() ?: return@runCatching null
+                client.linkToDeath { if (plusNetworkClient === client) plusNetworkClient = null }
+                plusNetworkClient = client
                 client
             }.getOrNull()
         }

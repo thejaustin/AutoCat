@@ -15,7 +15,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.net.Uri
-import android.os.RemoteException
 import android.os.UserHandle
 import android.provider.Settings
 import android.util.Log
@@ -36,7 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.lawnchair.AutoCatLauncher
 import app.lawnchair.appops.AppBatchOperationService
+import app.lawnchair.backend.AppStateOps
+import app.lawnchair.backend.AppStateResult
+import app.lawnchair.backend.BackendSelector
+import app.lawnchair.backend.Capability
+import app.lawnchair.categorization.zenmode.ZenSuspensionReconciler
 import app.lawnchair.override.CustomizeAppDialog
+import app.lawnchair.preferences.PreferenceManager
 import app.lawnchair.preferences2.PreferenceManager2
 import app.lawnchair.preferences2.firstCached
 import app.lawnchair.ui.preferences.PreferenceActivity
@@ -146,14 +151,24 @@ class AutoCatShortcut {
 
         val PAUSE_APPS = SystemShortcut.Factory { activity: AutoCatLauncher, itemInfo: ItemInfo, originalView: View ->
             val context = activity.asContext()
-            if (context.checkCallingOrSelfPermission(SUSPEND_APPS_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            val hasSystemPermission = context.checkCallingOrSelfPermission(SUSPEND_APPS_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+            val archivalAllowed = PreferenceManager.getInstance(context).archivalMethod.get() != "none"
+            val hasPrivilegedBackend = archivalAllowed &&
+                BackendSelector.getInstance(context)
+                    .resolveNow(Capability.AppState)
+                    .backends
+                    .isNotEmpty()
+            if (!hasSystemPermission && !hasPrivilegedBackend) {
                 return@Factory null
             }
-            // Work profile app can lose its Pause Apps shortcut.
+            // Work profile apps require system cross-user suspension authority.
             if (itemInfo.user.identifier != context.userId &&
                 (
-                    !Utilities.ATLEAST_U || context.checkCallingOrSelfPermission(INTERACT_ACROSS_USERS_FULL_PERMISSION)
-                        != PackageManager.PERMISSION_GRANTED
+                    !hasSystemPermission ||
+                        !Utilities.ATLEAST_U ||
+                        context.checkCallingOrSelfPermission(INTERACT_ACROSS_USERS_FULL_PERMISSION) !=
+                        PackageManager.PERMISSION_GRANTED
                     )
             ) {
                 return@Factory null
@@ -161,29 +176,36 @@ class AutoCatShortcut {
             val targetCmp = itemInfo.targetComponent
             val packageName = targetCmp?.packageName ?: return@Factory null
 
-            val unsuspendableApps = try {
-                AppGlobals.getPackageManager().getUnsuspendablePackagesForUser(
-                    arrayOf(packageName),
-                    itemInfo.user.identifier,
-                )
-            } catch (e: RemoteException) {
-                Log.e("AutoCatShortcut", "Fail to query suspension authority for $packageName", e)
-                return@Factory null
-            }
-            if (packageName in unsuspendableApps) {
+            if (ZenSuspensionReconciler.isCriticalPackage(context, packageName)) {
                 return@Factory null
             }
 
-            if (ApplicationInfoWrapper(
-                    context,
-                    packageName,
-                    itemInfo.user,
-                ).isSuspended()
-            ) {
-                return@Factory null
+            if (hasSystemPermission) {
+                val unsuspendableApps = try {
+                    AppGlobals.getPackageManager().getUnsuspendablePackagesForUser(
+                        arrayOf(packageName),
+                        itemInfo.user.identifier,
+                    )
+                } catch (e: Throwable) {
+                    Log.e("AutoCatShortcut", "Fail to query suspension authority for $packageName", e)
+                    return@Factory null
+                }
+                if (packageName in unsuspendableApps) {
+                    return@Factory null
+                }
             }
 
-            PauseApps(activity, itemInfo, originalView)
+            val isSuspended = ApplicationInfoWrapper(
+                context,
+                packageName,
+                itemInfo.user,
+            ).isSuspended()
+
+            if (isSuspended) {
+                UnpauseApps(activity, itemInfo, originalView, hasSystemPermission)
+            } else {
+                PauseApps(activity, itemInfo, originalView, hasSystemPermission)
+            }
         }
 
         val ARCHIVE =
@@ -350,6 +372,8 @@ class AutoCatShortcut {
         target: AutoCatLauncher,
         itemInfo: ItemInfo,
         originalView: View,
+        private val hasSystemPermission: Boolean = target.asContext()
+            .checkCallingOrSelfPermission(SUSPEND_APPS_PERMISSION) == PackageManager.PERMISSION_GRANTED,
     ) : SystemShortcut<AutoCatLauncher>(
         R.drawable.ic_hourglass_top,
         R.string.paused_apps_drop_target_label,
@@ -360,37 +384,136 @@ class AutoCatShortcut {
         @SuppressLint("NewApi")
         override fun onClick(view: View) {
             val context = view.context
+            val appContext = context.applicationContext
             val packageName = mItemInfo.targetComponent?.packageName ?: return
-            val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return
-            val appInfo = launcherApps.getApplicationInfo(packageName, 0, mItemInfo.user)
-            val appLabel = context.packageManager.getApplicationLabel(appInfo)
+            val launcherApps = context.getSystemService(LauncherApps::class.java)
+            val appLabel = try {
+                val appInfo = launcherApps?.getApplicationInfo(packageName, 0, mItemInfo.user)
+                if (appInfo != null) {
+                    context.packageManager.getApplicationLabel(appInfo)
+                } else {
+                    mItemInfo.title ?: packageName
+                }
+            } catch (_: Throwable) {
+                mItemInfo.title ?: packageName
+            }
             AlertDialog.Builder(context)
                 .setIcon(R.drawable.ic_hourglass_top)
                 .setTitle(context.getString(R.string.pause_apps_dialog_title, appLabel))
                 .setMessage(context.getString(R.string.pause_apps_dialog_message, appLabel))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.pause) { _, _ ->
-                    try {
-                        AppGlobals.getPackageManager().setPackagesSuspendedAsUser(
-                            arrayOf(mItemInfo.targetComponent?.packageName ?: ""),
-                            true, null, null,
-                            SuspendDialogInfo.Builder()
-                                .setIcon(R.drawable.ic_hourglass_top)
-                                .setTitle(R.string.paused_apps_dialog_title)
-                                .setMessage(R.string.paused_apps_dialog_message)
-                                .setNeutralButtonAction(SuspendDialogInfo.BUTTON_ACTION_UNSUSPEND)
-                                .build(),
-                            0,
-                            context.opPackageName,
-                            context.userId,
-                            mItemInfo.user.identifier,
-                        )
-                    } catch (e: Throwable) {
-                        Log.e("AutoCatShortcut", "Failed to pause app", e)
+                    CoroutineScope(Dispatchers.Main).launch {
+                        val message = if (hasSystemPermission) {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    AppGlobals.getPackageManager().setPackagesSuspendedAsUser(
+                                        arrayOf(packageName),
+                                        true,
+                                        null,
+                                        null,
+                                        SuspendDialogInfo.Builder()
+                                            .setIcon(R.drawable.ic_hourglass_top)
+                                            .setTitle(R.string.paused_apps_dialog_title)
+                                            .setMessage(R.string.paused_apps_dialog_message)
+                                            .setNeutralButtonAction(SuspendDialogInfo.BUTTON_ACTION_UNSUSPEND)
+                                            .build(),
+                                        0,
+                                        appContext.opPackageName,
+                                        appContext.userId,
+                                        mItemInfo.user.identifier,
+                                    )
+                                    true
+                                }.onFailure { e ->
+                                    Log.e("AutoCatShortcut", "Failed to pause app", e)
+                                }.getOrDefault(false)
+                            }
+                            if (ok) "Paused $appLabel" else "Failed to pause $appLabel"
+                        } else {
+                            val result = withContext(Dispatchers.IO) {
+                                AppStateOps(appContext).suspendApp(packageName)
+                            }
+                            when (result) {
+                                is AppStateResult.Success -> "Paused $appLabel"
+                                is AppStateResult.Failed -> "Failed to pause $appLabel: ${result.reason}"
+                                is AppStateResult.NoBackend -> "No privileged backend available to pause $appLabel"
+                            }
+                        }
+                        Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
                     }
                 }
                 .show()
             AbstractFloatingView.closeAllOpenViews(mTarget)
+        }
+    }
+
+    class UnpauseApps(
+        target: AutoCatLauncher,
+        itemInfo: ItemInfo,
+        originalView: View,
+        private val hasSystemPermission: Boolean = target.asContext()
+            .checkCallingOrSelfPermission(SUSPEND_APPS_PERMISSION) == PackageManager.PERMISSION_GRANTED,
+    ) : SystemShortcut<AutoCatLauncher>(
+        R.drawable.ic_hourglass_top,
+        R.string.work_apps_enable_btn_text,
+        target,
+        itemInfo,
+        originalView,
+    ) {
+        @SuppressLint("NewApi")
+        override fun onClick(view: View) {
+            val context = view.context
+            val appContext = context.applicationContext
+            val packageName = mItemInfo.targetComponent?.packageName ?: return
+            val launcherApps = context.getSystemService(LauncherApps::class.java)
+            val appLabel = try {
+                val appInfo = launcherApps?.getApplicationInfo(packageName, 0, mItemInfo.user)
+                if (appInfo != null) {
+                    context.packageManager.getApplicationLabel(appInfo)
+                } else {
+                    mItemInfo.title ?: packageName
+                }
+            } catch (_: Throwable) {
+                mItemInfo.title ?: packageName
+            }
+            AbstractFloatingView.closeAllOpenViews(mTarget)
+
+            CoroutineScope(Dispatchers.Main).launch {
+                val message = if (hasSystemPermission) {
+                    val systemSucceeded = withContext(Dispatchers.IO) {
+                        runCatching {
+                            AppGlobals.getPackageManager().setPackagesSuspendedAsUser(
+                                arrayOf(packageName),
+                                false,
+                                null,
+                                null,
+                                null,
+                                0,
+                                appContext.opPackageName,
+                                appContext.userId,
+                                mItemInfo.user.identifier,
+                            )
+                            !ApplicationInfoWrapper(appContext, packageName, mItemInfo.user).isSuspended()
+                        }.getOrDefault(false)
+                    }
+                    if (systemSucceeded) {
+                        "Unpaused $appLabel"
+                    } else {
+                        when (val result = withContext(Dispatchers.IO) { AppStateOps(appContext).unsuspendApp(packageName) }) {
+                            is AppStateResult.Success -> "Unpaused $appLabel"
+                            is AppStateResult.Failed -> "Failed to unpause $appLabel: ${result.reason}"
+                            is AppStateResult.NoBackend -> "Failed to unpause $appLabel"
+                        }
+                    }
+                } else {
+                    when (val result = withContext(Dispatchers.IO) { AppStateOps(appContext).unsuspendApp(packageName) }) {
+                        is AppStateResult.Success -> "Unpaused $appLabel"
+                        is AppStateResult.Failed -> "Failed to unpause $appLabel: ${result.reason}"
+                        is AppStateResult.NoBackend -> "No privileged backend available to unpause $appLabel"
+                    }
+                }
+                Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

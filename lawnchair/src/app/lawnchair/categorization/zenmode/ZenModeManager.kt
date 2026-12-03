@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import app.lawnchair.categorization.CategoryTabsManager
 import app.lawnchair.data.tab.TabDatabase
 import app.lawnchair.data.tab.entities.CustomTab
+import app.lawnchair.preferences.PreferenceChangeListener
 import app.lawnchair.preferences.PreferenceManager
 
 /**
@@ -30,6 +31,9 @@ class ZenModeManager private constructor(
     }
 
     private var receiverRegistered = false
+    private val zenPrefListener = PreferenceChangeListener {
+        ZenSuspensionReconciler.reconcileAsync(context)
+    }
     private val interruptionFilterReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (prefs.autoCatEnableZenMode.get()) {
@@ -99,12 +103,14 @@ class ZenModeManager private constructor(
             IntentFilter(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        prefs.autoCatEnableZenMode.addListener(zenPrefListener)
         receiverRegistered = true
         ZenSuspensionReconciler.reconcileAsync(context)
     }
 
     fun unregister() {
         if (!receiverRegistered) return
+        prefs.autoCatEnableZenMode.removeListener(zenPrefListener)
         context.unregisterReceiver(interruptionFilterReceiver)
         receiverRegistered = false
     }

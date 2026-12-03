@@ -38,16 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.lawnchair.backend.AppStateOps
 import app.lawnchair.backend.BackendSelector
 import app.lawnchair.categorization.zenmode.ZenModeManager
 import app.lawnchair.categorization.zenmode.ZenModeManager.FocusRule
 import app.lawnchair.categorization.zenmode.ZenSuspensionReconciler
-import app.lawnchair.ui.preferences.components.controls.PreferenceCategory
-import com.android.launcher3.R
-import java.lang.SecurityException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,12 +74,18 @@ fun ZenModePreferences(
     var suspendBackendLabel by remember { mutableStateOf("Checking backend…") }
     var canSuspendApps by remember { mutableStateOf(false) }
 
+    var networkMuteEnabled by remember { mutableStateOf(ZenSuspensionReconciler.isNetworkMuteEnabled(context)) }
+    var networkMutedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var networkBackendLabel by remember { mutableStateOf("Checking backend…") }
+    var canMuteNetwork by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         focusRules = zenModeManager.getFocusRules()
         recommendedToHide = zenModeManager.getRecommendedCategoriesToHide()
         recommendedToShow = zenModeManager.getRecommendedCategoriesToShow()
         withContext(Dispatchers.IO) {
             suspendedPackages = ZenSuspensionReconciler.getSuspendedPackages(context)
+            networkMutedPackages = ZenSuspensionReconciler.getNetworkMutedPackages(context)
             val selector = BackendSelector.getInstance(context)
             val plusPkg = selector.plusPackageClient()?.isAlive == true
             val shell = !AppStateOps(context).resolve().isEmpty
@@ -92,6 +94,13 @@ fun ZenModePreferences(
                 plusPkg -> "Shizuku+ direct"
                 shell -> "Shell fallback"
                 else -> "Unavailable — connect Shizuku+ or Shizuku"
+            }
+            val plusNet = selector.plusNetwork()?.isAlive == true
+            canMuteNetwork = plusNet
+            networkBackendLabel = if (plusNet) {
+                "Shizuku+ direct"
+            } else {
+                "Shizuku+ required — unavailable"
             }
         }
         isLoading = false
@@ -193,48 +202,114 @@ fun ZenModePreferences(
                                 suspendAppsEnabled = enabled
                                 ZenSuspensionReconciler.setZenAppSuspensionEnabled(context, enabled)
                                 scope.launch {
-                                    withContext(Dispatchers.IO) {
+                                    val remaining = withContext(Dispatchers.IO) {
                                         if (enabled) {
                                             ZenSuspensionReconciler.reconcile(context)
                                         } else {
                                             ZenSuspensionReconciler.restoreAllSuspendedApps(context)
                                         }
-                                        suspendedPackages = ZenSuspensionReconciler.getSuspendedPackages(context)
+                                        ZenSuspensionReconciler.getSuspendedPackages(context)
                                     }
+                                    suspendedPackages = remaining
                                     snackbarHostState.showSnackbar(
                                         when {
                                             enabled -> "Zen app suspension enabled ($suspendBackendLabel)"
-                                            suspendedPackages.isEmpty() -> "Zen app suspension disabled; suspended apps restored"
-                                            else -> "Zen app suspension disabled; ${suspendedPackages.size} app(s) pending restore when Shizuku+ reconnects"
+                                            remaining.isEmpty() -> "Zen app suspension disabled; suspended apps restored"
+                                            else -> "Zen app suspension disabled; ${remaining.size} app(s) pending restore when Shizuku+ reconnects"
                                         },
                                     )
                                 }
                             },
                         )
                     }
+                }
+            }
 
-                    if (suspendedPackages.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = {
+            // Reboot-Safe Zen Network Mute Card (Shizuku+ INetworkGovernorPlus)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Mute Network for Hidden Zen Apps ($networkBackendLabel)",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = "Blocks network access for apps in hidden Zen categories during DND. " +
+                                    "Uses a safety journal & critical-app denylist so network access auto-restores after reboots or disconnects.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = networkMuteEnabled,
+                            enabled = canMuteNetwork || networkMuteEnabled,
+                            onCheckedChange = { enabled ->
+                                networkMuteEnabled = enabled
+                                ZenSuspensionReconciler.setNetworkMuteEnabled(context, enabled)
                                 scope.launch {
                                     val remaining = withContext(Dispatchers.IO) {
-                                        ZenSuspensionReconciler.restoreAllSuspendedApps(context)
-                                        ZenSuspensionReconciler.getSuspendedPackages(context)
-                                    }
-                                    suspendedPackages = remaining
-                                    snackbarHostState.showSnackbar(
-                                        if (remaining.isEmpty()) {
-                                            "Restored all suspended apps"
+                                        if (enabled) {
+                                            ZenSuspensionReconciler.reconcile(context)
                                         } else {
-                                            "${remaining.size} app(s) still pending restore (reconnect Shizuku+ to finish)"
+                                            ZenSuspensionReconciler.restoreAllNetworkMuted(context)
+                                        }
+                                        ZenSuspensionReconciler.getNetworkMutedPackages(context)
+                                    }
+                                    networkMutedPackages = remaining
+                                    snackbarHostState.showSnackbar(
+                                        when {
+                                            enabled -> "Zen network mute enabled ($networkBackendLabel)"
+                                            remaining.isEmpty() -> "Zen network mute disabled; network access restored"
+                                            else -> "Zen network mute disabled; ${remaining.size} app(s) queued for auto-restore when Shizuku+ reconnects"
                                         },
                                     )
                                 }
                             },
-                        ) {
-                            Text("Restore ${suspendedPackages.size} Suspended App(s) Now")
-                        }
+                        )
                     }
+                }
+            }
+
+            val pendingCount = (suspendedPackages + networkMutedPackages).size
+            if (pendingCount > 0) {
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        scope.launch {
+                            val (remainingSuspended, remainingMuted, remainingCount) = withContext(Dispatchers.IO) {
+                                ZenSuspensionReconciler.restoreAllNow(context)
+                                Triple(
+                                    ZenSuspensionReconciler.getSuspendedPackages(context),
+                                    ZenSuspensionReconciler.getNetworkMutedPackages(context),
+                                    ZenSuspensionReconciler.pendingJournalCount(context),
+                                )
+                            }
+                            suspendedPackages = remainingSuspended
+                            networkMutedPackages = remainingMuted
+                            snackbarHostState.showSnackbar(
+                                if (remainingCount == 0) {
+                                    "Restored all Zen-restricted apps"
+                                } else {
+                                    "$remainingCount app(s) still pending restore (reconnect Shizuku+ to finish)"
+                                },
+                            )
+                        }
+                    },
+                ) {
+                    Text("Restore $pendingCount Zen-Restricted App(s) Now")
                 }
             }
 
