@@ -126,6 +126,8 @@ object AutoCatLockedStateController {
         }
     }
 
+    fun hasLockedTasks(): Boolean = lockedListWithUserId.isNotEmpty()
+
     fun getTaskLockState(taskIdentifier: String, userId: Int): Boolean {
         return lockedListWithUserId.contains(appendUserWithBrace(taskIdentifier, userId.toString()))
     }

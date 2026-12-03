@@ -337,8 +337,8 @@ class PreferenceManager @Inject constructor(@ApplicationContext private val cont
     val taskSwitcherTakeover = BoolPref("pref_taskSwitcherTakeover", false)
     val recentsActionClearAll = BoolPref("pref_clearAllAsAction", false)
     val recentsActionLocked = BoolPref("pref_lockedAsAction", false)
-    val recentsTranslucentBackground = BoolPref("pref_recentsTranslucentBackground", false, recreate)
-    val recentsTranslucentBackgroundAlpha = FloatPref("pref_recentTranslucentBackgroundAlpha", .8f, recreate)
+    val recentsTranslucentBackground = BoolPref("pref_recentsTranslucentBackground", true, recreate)
+    val recentsTranslucentBackgroundAlpha = FloatPref("pref_recentTranslucentBackgroundAlpha", .5f, recreate)
 
     val hideVersionInfo = BoolPref("pref_hideVersionInfo", false)
     val pseudonymVersion = StringPref("pref_pseudonymVersion", "Bubble Tea")
