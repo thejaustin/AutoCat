@@ -1,6 +1,7 @@
 package app.lawnchair.categorization
 
 import android.content.Context
+import app.lawnchair.categorization.learning.AdaptiveSuggestionEngine
 import app.lawnchair.categorization.stages.BuiltInCategorizer
 import app.lawnchair.categorization.stages.LLMCategorizer
 import app.lawnchair.categorization.stages.MLCategorizer
@@ -354,30 +355,31 @@ class CategorizationManager(private val context: Context) {
             if (categorized) {
                 val appTab = categoryDao.getAppCategory(packageName)
                 appProvider.updateCacheForApp(packageName, appTab?.tabName)
-                return@withContext
-            }
-
-            // Stage 2: Try on-device ML categorizer
-            categorized = mlCategorizer.categorize(appInfo)
-
-            if (categorized) {
-                android.util.Log.d(TAG, "Categorized new app (ML): $packageName")
-                val appTab = categoryDao.getAppCategory(packageName)
-                appProvider.updateCacheForApp(packageName, appTab?.tabName)
-                return@withContext
-            }
-
-            // Stage 3: Try LLM categorizer
-            categorized = llmCategorizer.categorize(appInfo)
-
-            if (categorized) {
-                android.util.Log.d(TAG, "Categorized new app (LLM): $packageName")
-                // Update cache with the new category
-                val appTab = categoryDao.getAppCategory(packageName)
-                appProvider.updateCacheForApp(packageName, appTab?.tabName)
             } else {
-                android.util.Log.d(TAG, "Could not categorize new app: $packageName")
+                // Stage 2: Try on-device ML categorizer
+                categorized = mlCategorizer.categorize(appInfo)
+
+                if (categorized) {
+                    android.util.Log.d(TAG, "Categorized new app (ML): $packageName")
+                    val appTab = categoryDao.getAppCategory(packageName)
+                    appProvider.updateCacheForApp(packageName, appTab?.tabName)
+                } else {
+                    // Stage 3: Try LLM categorizer
+                    categorized = llmCategorizer.categorize(appInfo)
+
+                    if (categorized) {
+                        android.util.Log.d(TAG, "Categorized new app (LLM): $packageName")
+                        // Update cache with the new category
+                        val appTab = categoryDao.getAppCategory(packageName)
+                        appProvider.updateCacheForApp(packageName, appTab?.tabName)
+                    } else {
+                        android.util.Log.d(TAG, "Could not categorize new app: $packageName")
+                    }
+                }
             }
+
+            // Record pending adaptive suggestion when cadence == ON_INSTALL (non-intrusive, background only)
+            AdaptiveSuggestionEngine.onPackageInstalled(context, packageName)
         } catch (e: Exception) {
             android.util.Log.e(TAG, "Error categorizing app: $packageName", e)
         }

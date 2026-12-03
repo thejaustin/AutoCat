@@ -2,6 +2,7 @@ package app.lawnchair.categorization.learning
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import android.util.Log
 import app.lawnchair.data.tab.TabDatabase
 import app.lawnchair.data.tab.entities.AppRenameEvent
@@ -32,6 +33,18 @@ data class TrainingExportResult(
     val payloadJson: String,
     val outputFile: File? = null,
     val renameEventCount: Int = 0,
+    val sharedFolderNameCount: Int = 0,
+    val consumedOrgIds: List<Int> = emptyList(),
+    val consumedRenameIds: List<Int> = emptyList(),
+)
+
+/**
+ * Prepared GitHub issue submission URL and optional clipboard payload for a training batch.
+ */
+data class GitHubIssueSubmission(
+    val url: String,
+    val payloadTooLargeForUrl: Boolean,
+    val clipboardPayload: String,
 )
 
 /**
@@ -117,6 +130,7 @@ class TrainingContributionExporter(
         // Custom folders are exported as co-occurrence clusters (>=2 apps), with folder names
         // stripped unless the user explicitly opted into sanitized folder-name sharing.
         val clusterArray = JSONArray()
+        var sharedFolderNameCount = 0
         if (includeCustomClusters) {
             val customEvents = events.filter {
                 it.organizationType == UserOrganizationEvent.TYPE_CUSTOM_ORGANIZATION
@@ -129,6 +143,9 @@ class TrainingContributionExporter(
                     sanitizeShareableFolderName(group.firstOrNull()?.targetFolder)
                 } else {
                     null
+                }
+                if (sanitizedFolderName != null) {
+                    sharedFolderNameCount++
                 }
                 clusterArray.put(
                     JSONObject().apply {
@@ -202,6 +219,9 @@ class TrainingContributionExporter(
                 coOccurrenceClusterCount = clusterArray.length(),
                 payloadJson = root.toString(2),
                 renameEventCount = renameArray.length(),
+                sharedFolderNameCount = sharedFolderNameCount,
+                consumedOrgIds = consumedIds.toList(),
+                consumedRenameIds = consumedRenameIds.toList(),
             ),
             consumedOrgIds = consumedIds,
             consumedRenameIds = consumedRenameIds,
@@ -229,6 +249,14 @@ class TrainingContributionExporter(
         limit: Int = 200,
         markAsExported: Boolean = false,
     ): TrainingExportResult? = buildBatchInternal(limit = limit, markAsExported = markAsExported)?.result
+
+    /**
+     * Marks the exact organization and rename events included in a previously previewed
+     * [TrainingExportResult] as exported. Call only after the user confirms Copy or Submit.
+     */
+    suspend fun markBatchExported(result: TrainingExportResult) = withContext(Dispatchers.IO) {
+        markConsumedIdsExported(result.consumedOrgIds, result.consumedRenameIds)
+    }
 
     /**
      * Writes an anonymized contribution batch to a local JSON file in app-private storage so the
@@ -280,6 +308,9 @@ class TrainingContributionExporter(
         private const val KEY_SHARE_RENAME_REASONS = "training_share_rename_reasons"
         private const val MAX_SHARED_FOLDER_NAME_LENGTH = 32
         private const val MAX_SHARED_RENAME_LABEL_LENGTH = 24
+        private const val GITHUB_ISSUE_BASE_URL = "https://github.com/thejaustin/AutoCat/issues/new"
+        private const val GITHUB_ISSUE_LABEL = "training-contribution"
+        private const val MAX_GITHUB_ISSUE_URL_LENGTH = 5500
 
         private val MULTI_SPACE_REGEX = Regex("\\s+")
         private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
@@ -320,6 +351,59 @@ class TrainingContributionExporter(
             if (PHONE_OR_LONG_DIGITS_REGEX.containsMatchIn(clean)) return null
             if (DIGITS_AND_PUNCT_ONLY_REGEX.matches(clean)) return null
             return clean
+        }
+
+        /**
+         * Builds a pre-labeled `training-contribution` GitHub issue URL on `thejaustin/AutoCat`,
+         * capping total URL length safely so Android browsers and GitHub never truncate or reject
+         * the request. When the fenced JSON payload exceeds the safe URL budget, returns a compact
+         * fallback URL and sets [GitHubIssueSubmission.payloadTooLargeForUrl] so the caller can
+         * copy the fenced JSON to the clipboard before opening the issue page.
+         */
+        fun buildGitHubIssueSubmission(result: TrainingExportResult): GitHubIssueSubmission {
+            val title = "Community Training Contribution (${result.exportedEventCount} events)"
+            val summaryHeader = buildString {
+                appendLine("Opt-in anonymized AutoCat training contribution (zero device IDs, user IDs, timestamps, or personal renames).")
+                appendLine()
+                appendLine("- Canonical corrections: ${result.canonicalCorrectionCount}")
+                appendLine("- Co-occurrence clusters: ${result.coOccurrenceClusterCount}")
+                appendLine("- Sanitized folder names: ${result.sharedFolderNameCount}")
+                appendLine("- Non-personal label renames: ${result.renameEventCount}")
+            }
+            val fencedJson = "```json\n${result.payloadJson}\n```"
+            val fullBody = "$summaryHeader\n$fencedJson"
+            val fullUrl = buildIssueUrl(title = title, body = fullBody)
+            if (fullUrl.length <= MAX_GITHUB_ISSUE_URL_LENGTH) {
+                return GitHubIssueSubmission(
+                    url = fullUrl,
+                    payloadTooLargeForUrl = false,
+                    clipboardPayload = result.payloadJson,
+                )
+            }
+
+            val compactBody = buildString {
+                append(summaryHeader)
+                appendLine()
+                appendLine("<!-- Anonymized JSON payload copied to clipboard — paste it below -->")
+                appendLine("```json")
+                appendLine("PASTE_COPIED_JSON_HERE")
+                append("```")
+            }
+            return GitHubIssueSubmission(
+                url = buildIssueUrl(title = title, body = compactBody),
+                payloadTooLargeForUrl = true,
+                clipboardPayload = result.payloadJson,
+            )
+        }
+
+        private fun buildIssueUrl(title: String, body: String): String {
+            return Uri.parse(GITHUB_ISSUE_BASE_URL)
+                .buildUpon()
+                .appendQueryParameter("labels", GITHUB_ISSUE_LABEL)
+                .appendQueryParameter("title", title)
+                .appendQueryParameter("body", body)
+                .build()
+                .toString()
         }
     }
 }

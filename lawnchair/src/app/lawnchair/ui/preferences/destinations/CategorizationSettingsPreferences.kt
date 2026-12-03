@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Search
@@ -25,7 +26,9 @@ import androidx.compose.material.icons.rounded.TipsAndUpdates
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,7 +49,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.lawnchair.categorization.CategorizationManager
+import app.lawnchair.categorization.learning.AdaptiveSuggestionEngine
 import app.lawnchair.data.tab.TabDatabase
 import app.lawnchair.preferences.getAdapter
 import app.lawnchair.preferences.preferenceManager
@@ -93,6 +99,30 @@ fun CategorizationSettingsPreferences(
         ).collectAsState()
 
     var categorizationStatus by remember { mutableStateOf("") }
+    var pendingSuggestionCount by remember { mutableIntStateOf(0) }
+    var showSuggestionsDigest by remember { mutableStateOf(false) }
+    var digestRefreshKey by remember { mutableIntStateOf(0) }
+
+    LifecycleResumeEffect(Unit) {
+        digestRefreshKey++
+        onPauseOrDispose { }
+    }
+
+    LaunchedEffect(digestRefreshKey) {
+        val (shouldShow, count) = withContext(Dispatchers.IO) {
+            if (AdaptiveSuggestionEngine.shouldSurfaceDigest(context)) {
+                val pending = AdaptiveSuggestionEngine.buildPendingSuggestions(
+                    context = context,
+                    respectCooldown = false,
+                )
+                (pending.isNotEmpty()) to pending.size
+            } else {
+                false to 0
+            }
+        }
+        showSuggestionsDigest = shouldShow
+        pendingSuggestionCount = count
+    }
 
     val folderSyncModeEntries = remember {
         listOf(
@@ -167,6 +197,82 @@ fun CategorizationSettingsPreferences(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===== ADAPTIVE SUGGESTIONS DIGEST =====
+            if (showSuggestionsDigest && pendingSuggestionCount > 0) {
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        tonalElevation = 1.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(22.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (pendingSuggestionCount == 1) {
+                                            "1 adaptive suggestion ready to review"
+                                        } else {
+                                            "$pendingSuggestionCount adaptive suggestions ready to review"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Optional label and category improvements learned locally on your device.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        AdaptiveSuggestionEngine.dismissDigest(context)
+                                        showSuggestionsDigest = false
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss adaptive suggestions digest",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { onNavigate(AppDrawerLLMSettings) },
+                                ) {
+                                    Text("Review")
+                                }
                             }
                         }
                     }
