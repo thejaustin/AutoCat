@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.util.Log
 import app.lawnchair.autoCatApp
+import app.lawnchair.categorization.zenmode.ZenSuspensionReconciler
 import app.lawnchair.preferences.PreferenceManager
 import app.lawnchair.root.RootHelperManager
 import app.lawnchair.shizuku.ShizukuManager
@@ -43,16 +44,35 @@ class BackendSelector(context: Context) {
     /** Cached Plus task binder; dropped when it or the Shizuku server dies. */
     @Volatile private var plusTasks: PlusTaskClient? = null
 
+    /** Cached Plus activity binder; dropped when it or the Shizuku server dies. */
+    @Volatile private var plusActivity: PlusActivityClient? = null
+
+    /** Cached Plus package governor binder; dropped when it or the Shizuku server dies. */
+    @Volatile private var plusPackage: PlusPackageClient? = null
+
+    /** Cached Plus window binder; dropped when it or the Shizuku server dies. */
+    @Volatile private var plusWindow: PlusWindowClient? = null
+
     init {
         // A new or dead server may be a different flavour of Shizuku
         Shizuku.addBinderReceivedListener {
-            plusProbe = null
-            plusTasks = null
+            clearPlusCaches()
+            scope.launch {
+                runCatching { isAvailable(Backend.ShizukuPlus, forceRefresh = true) }
+                ZenSuspensionReconciler.reconcileAsync(this@BackendSelector.context)
+            }
         }
         Shizuku.addBinderDeadListener {
-            plusProbe = null
-            plusTasks = null
+            clearPlusCaches()
         }
+    }
+
+    private fun clearPlusCaches() {
+        plusProbe = null
+        plusTasks = null
+        plusActivity = null
+        plusPackage = null
+        plusWindow = null
     }
 
     /** Warms the root and Plus caches off the main thread so the next [resolveNow] sees them. */
@@ -205,6 +225,63 @@ class BackendSelector(context: Context) {
     }
 
     // endregion
+
+    private fun isPlusAllowedByPolicy(): Boolean {
+        if (!isEnabled(Backend.ShizukuPlus)) return false
+        val pinned = mode().pinned
+        return pinned == null || pinned == Backend.ShizukuPlus
+    }
+
+    /** Non-blocking cached check: true when ShizukuPlus is allowed by settings and probed available. */
+    fun isShizukuPlusReadyNow(): Boolean = isPlusAllowedByPolicy() && isAvailableNow(Backend.ShizukuPlus)
+
+    /** Cached Plus activity binder (freeze/unfreeze/force-stop/cache), or null if unavailable or disabled. */
+    suspend fun plusActivityClient(): PlusActivityClient? {
+        if (!isPlusAllowedByPolicy()) return null
+        plusActivity?.let { if (it.isAlive) return it }
+        plusActivity = null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                if (!isAvailable(Backend.ShizukuPlus)) return@runCatching null
+                val client = PlusActivityClient.obtain() ?: return@runCatching null
+                client.linkToDeath { if (plusActivity === client) plusActivity = null }
+                plusActivity = client
+                client
+            }.getOrNull()
+        }
+    }
+
+    /** Cached Plus package governor binder (suspend/unsuspend/install/uninstall), or null if unavailable or disabled. */
+    suspend fun plusPackageClient(): PlusPackageClient? {
+        if (!isPlusAllowedByPolicy()) return null
+        plusPackage?.let { if (it.isAlive) return it }
+        plusPackage = null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                if (!isAvailable(Backend.ShizukuPlus)) return@runCatching null
+                val client = PlusPackageClient.obtain() ?: return@runCatching null
+                client.linkToDeath { if (plusPackage === client) plusPackage = null }
+                plusPackage = client
+                client
+            }.getOrNull()
+        }
+    }
+
+    /** Cached Plus window binder (forceResizable/bubble/alwaysOnTop), or null if unavailable or disabled. */
+    suspend fun plusWindowClient(): PlusWindowClient? {
+        if (!isPlusAllowedByPolicy()) return null
+        plusWindow?.let { if (it.isAlive) return it }
+        plusWindow = null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                if (!isAvailable(Backend.ShizukuPlus)) return@runCatching null
+                val client = PlusWindowClient.obtain() ?: return@runCatching null
+                client.linkToDeath { if (plusWindow === client) plusWindow = null }
+                plusWindow = client
+                client
+            }.getOrNull()
+        }
+    }
 
     /** The Plus task client, from cache or freshly obtained and probed. Null falls through to the UserService. */
     private suspend fun plusTaskClient(): PlusTaskClient? {

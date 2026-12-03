@@ -35,6 +35,7 @@ class ZenModeManager private constructor(
             if (prefs.autoCatEnableZenMode.get()) {
                 CategoryTabsManager.getInstance(context).refreshTabs()
             }
+            ZenSuspensionReconciler.reconcileAsync(context)
         }
     }
 
@@ -99,6 +100,7 @@ class ZenModeManager private constructor(
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         receiverRegistered = true
+        ZenSuspensionReconciler.reconcileAsync(context)
     }
 
     fun unregister() {
@@ -134,6 +136,7 @@ class ZenModeManager private constructor(
         )
         Log.d(TAG, "Updated Focus rule for '${rule.categoryName}': hide=${rule.hideDuringFocus}, showOnly=${rule.showOnlyDuringFocus}")
         CategoryTabsManager.getInstance(context).refreshTabs()
+        ZenSuspensionReconciler.reconcileAsync(context)
     }
 
     /**

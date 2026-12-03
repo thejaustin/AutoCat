@@ -43,6 +43,7 @@ open class UserService(context: Context) : IUserService.Stub() {
                     recent.map { (it.topActivity ?: it.baseIntent.component)?.flattenToString().orEmpty() }
                         .toTypedArray(),
                 )
+                putIntArray(KEY_WINDOWING_MODES, recent.map { windowingMode(it) }.toIntArray())
             }
         } catch (e: Exception) {
             Log.e(TAG, "Couldn't read recent tasks", e)
@@ -125,6 +126,18 @@ open class UserService(context: Context) : IUserService.Stub() {
         }.getOrNull()
     }
 
+    private fun windowingMode(task: ActivityManager.RecentTaskInfo): Int {
+        runCatching {
+            val mode = task.javaClass.getMethod("getWindowingMode").invoke(task) as? Int
+            if (mode != null) return mode
+        }
+        return runCatching {
+            val config = task.javaClass.getField("configuration").get(task) ?: return@runCatching 0
+            val winConfig = config.javaClass.getField("windowConfiguration").get(config) ?: return@runCatching 0
+            winConfig.javaClass.getMethod("getWindowingMode").invoke(winConfig) as? Int ?: 0
+        }.getOrDefault(0)
+    }
+
     override fun destroy() {
         exitProcess(0)
     }
@@ -135,6 +148,7 @@ open class UserService(context: Context) : IUserService.Stub() {
 
         const val KEY_TASK_IDS = "taskIds"
         const val KEY_COMPONENTS = "components"
+        const val KEY_WINDOWING_MODES = "windowingModes"
         const val KEY_BUFFER = "buffer"
     }
 }

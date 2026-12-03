@@ -1,6 +1,7 @@
 package app.lawnchair.backend
 
 import android.content.Context
+import android.util.Log
 import app.lawnchair.preferences.PreferenceManager
 import app.lawnchair.shizuku.ShizukuManager
 import java.io.File
@@ -41,16 +42,49 @@ class AppStateOps(private val context: Context) {
 
     suspend fun archive(packageName: String) = execute { PackageOps.archive(it, packageName) }
 
-    suspend fun uninstall(packageName: String, keepData: Boolean) = execute { PackageOps.uninstall(it, packageName, keepData) }
+    suspend fun uninstall(packageName: String, keepData: Boolean) = execute(
+        plusOp = if (!keepData) {
+            { selector.plusPackageClient()?.uninstallForUser(packageName) == true }
+        } else {
+            null
+        },
+    ) { PackageOps.uninstall(it, packageName, keepData) }
 
-    suspend fun disable(packageName: String) = execute { PackageOps.disable(it, packageName) }
+    suspend fun disable(packageName: String) = execute(
+        plusOp = { selector.plusActivityClient()?.freezeApp(packageName) == true },
+    ) { PackageOps.disable(it, packageName) }
 
-    suspend fun enable(packageName: String) = execute { PackageOps.enable(it, packageName) }
+    suspend fun enable(packageName: String) = execute(
+        plusOp = { selector.plusActivityClient()?.unfreezeApp(packageName) == true },
+    ) { PackageOps.enable(it, packageName) }
 
-    suspend fun install(file: File) = execute { PackageOps.install(it, file) }
+    suspend fun install(file: File) = execute(
+        plusOp = { selector.plusPackageClient()?.installApk(file.absolutePath) == true },
+    ) { PackageOps.install(it, file) }
+
+    suspend fun suspendApp(packageName: String): AppStateResult {
+        val pkg = validatedPackageName(packageName)
+            ?: return AppStateResult.Failed("invalid package name")
+        return execute(
+            plusOp = { selector.plusPackageClient()?.suspendApp(pkg) == true },
+        ) { executor ->
+            executor.exec(listOf("pm", "suspend", pkg))
+        }
+    }
+
+    suspend fun unsuspendApp(packageName: String): AppStateResult {
+        val pkg = validatedPackageName(packageName)
+            ?: return AppStateResult.Failed("invalid package name")
+        return execute(
+            plusOp = { selector.plusPackageClient()?.unsuspendApp(pkg) == true },
+        ) { executor ->
+            executor.exec(listOf("pm", "unsuspend", pkg))
+        }
+    }
 
     private suspend fun execute(
         allowed: (Backend) -> Boolean = { true },
+        plusOp: (suspend () -> Boolean)? = null,
         op: (PmExecutor) -> PmResult,
     ): AppStateResult = withContext(Dispatchers.IO) {
         val resolution = resolve().let { it.copy(backends = it.backends.filter(allowed)) }
@@ -63,6 +97,12 @@ class AppStateOps(private val context: Context) {
         }
         var lastError = "no backend could run the command"
         for (backend in resolution.backends) {
+            if (backend == Backend.ShizukuPlus && plusOp != null) {
+                if (runCatching { plusOp() }.getOrDefault(false)) {
+                    return@withContext AppStateResult.Success
+                }
+                Log.w(TAG, "ShizukuPlus binder call failed or unavailable; falling back to pm shell")
+            }
             val executor = executorFor(backend)
             if (executor == null) {
                 lastError = "${backend.name} service isn't connected"
@@ -79,5 +119,15 @@ class AppStateOps(private val context: Context) {
         Backend.Root -> RootPmExecutor
         Backend.ShizukuPlus, Backend.Shizuku -> shizuku.awaitService()?.let(::ServicePmExecutor)
         else -> null
+    }
+
+    private fun validatedPackageName(packageName: String): String? = packageName.takeIf { it.matches(PACKAGE_NAME_REGEX) } ?: run {
+        Log.e(TAG, "Invalid package name rejected: $packageName")
+        null
+    }
+
+    companion object {
+        private const val TAG = "AppStateOps"
+        private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_.]+$")
     }
 }

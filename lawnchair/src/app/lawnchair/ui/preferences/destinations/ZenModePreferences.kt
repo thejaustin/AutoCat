@@ -20,6 +20,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -39,12 +40,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.lawnchair.backend.AppStateOps
+import app.lawnchair.backend.BackendSelector
 import app.lawnchair.categorization.zenmode.ZenModeManager
 import app.lawnchair.categorization.zenmode.ZenModeManager.FocusRule
+import app.lawnchair.categorization.zenmode.ZenSuspensionReconciler
 import app.lawnchair.ui.preferences.components.controls.PreferenceCategory
 import com.android.launcher3.R
 import java.lang.SecurityException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Zen Mode (Focus Mode) preferences screen.
@@ -67,11 +73,27 @@ fun ZenModePreferences(
     var isLoading by remember { mutableStateOf(true) }
     var recommendedToHide by remember { mutableStateOf<List<String>>(emptyList()) }
     var recommendedToShow by remember { mutableStateOf<List<String>>(emptyList()) }
+    var suspendAppsEnabled by remember { mutableStateOf(ZenSuspensionReconciler.isZenAppSuspensionEnabled(context)) }
+    var suspendedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var suspendBackendLabel by remember { mutableStateOf("Checking backend…") }
+    var canSuspendApps by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         focusRules = zenModeManager.getFocusRules()
         recommendedToHide = zenModeManager.getRecommendedCategoriesToHide()
         recommendedToShow = zenModeManager.getRecommendedCategoriesToShow()
+        withContext(Dispatchers.IO) {
+            suspendedPackages = ZenSuspensionReconciler.getSuspendedPackages(context)
+            val selector = BackendSelector.getInstance(context)
+            val plusPkg = selector.plusPackageClient()?.isAlive == true
+            val shell = !AppStateOps(context).resolve().isEmpty
+            canSuspendApps = plusPkg || shell
+            suspendBackendLabel = when {
+                plusPkg -> "Shizuku+ direct"
+                shell -> "Shell fallback"
+                else -> "Unavailable — connect Shizuku+ or Shizuku"
+            }
+        }
         isLoading = false
     }
 
@@ -133,6 +155,86 @@ fun ZenModePreferences(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
+                }
+            }
+
+            // Reboot-Safe Zen App Suspension Card (Shizuku+ / Shell Fallback)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Suspend Hidden Zen Apps ($suspendBackendLabel)",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = "Pauses apps in hidden Zen categories during DND. " +
+                                    "Uses a safety journal & critical-app denylist so apps auto-restore after reboots or disconnects.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = suspendAppsEnabled,
+                            enabled = canSuspendApps || suspendAppsEnabled,
+                            onCheckedChange = { enabled ->
+                                suspendAppsEnabled = enabled
+                                ZenSuspensionReconciler.setZenAppSuspensionEnabled(context, enabled)
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        if (enabled) {
+                                            ZenSuspensionReconciler.reconcile(context)
+                                        } else {
+                                            ZenSuspensionReconciler.restoreAllSuspendedApps(context)
+                                        }
+                                        suspendedPackages = ZenSuspensionReconciler.getSuspendedPackages(context)
+                                    }
+                                    snackbarHostState.showSnackbar(
+                                        when {
+                                            enabled -> "Zen app suspension enabled ($suspendBackendLabel)"
+                                            suspendedPackages.isEmpty() -> "Zen app suspension disabled; suspended apps restored"
+                                            else -> "Zen app suspension disabled; ${suspendedPackages.size} app(s) pending restore when Shizuku+ reconnects"
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+
+                    if (suspendedPackages.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val remaining = withContext(Dispatchers.IO) {
+                                        ZenSuspensionReconciler.restoreAllSuspendedApps(context)
+                                        ZenSuspensionReconciler.getSuspendedPackages(context)
+                                    }
+                                    suspendedPackages = remaining
+                                    snackbarHostState.showSnackbar(
+                                        if (remaining.isEmpty()) {
+                                            "Restored all suspended apps"
+                                        } else {
+                                            "${remaining.size} app(s) still pending restore (reconnect Shizuku+ to finish)"
+                                        },
+                                    )
+                                }
+                            },
+                        ) {
+                            Text("Restore ${suspendedPackages.size} Suspended App(s) Now")
+                        }
+                    }
                 }
             }
 
