@@ -52,6 +52,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
@@ -237,9 +238,18 @@ fun PreferencesDashboard(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PreferencesDebugWarning() {
+private fun PreferencesDebugWarning(
+    modifier: Modifier = Modifier,
+) {
     WarningPreference(
         text = stringResource(id = R.string.settings_debug_warning),
+        modifier = modifier.padding(horizontal = 16.dp),
+        standalone = true,
+        colors = ListItemDefaults.segmentedColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+        ),
+        iconTint = MaterialTheme.colorScheme.onErrorContainer,
+        textColor = MaterialTheme.colorScheme.onErrorContainer,
     )
 }
 
@@ -247,10 +257,18 @@ private fun PreferencesDebugWarning() {
 @Composable
 private fun PreferencesSetDefaultLauncherWarning(
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     WarningPreference(
         text = stringResource(id = R.string.set_default_launcher_tip),
+        modifier = modifier.padding(horizontal = 16.dp),
+        standalone = true,
+        colors = ListItemDefaults.segmentedColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
         onClick = {
             val intent = Intent(Settings.ACTION_HOME_SETTINGS)
             context.startActivity(intent)

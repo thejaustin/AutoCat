@@ -23,7 +23,9 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +38,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.lawnchair.ui.preferences.SettingsCategory
 import app.lawnchair.ui.preferences.components.controls.PreferenceCategory
+import app.lawnchair.ui.preferences.components.layout.PreferenceGroup
 
 /**
  * A draggable settings category card with edit mode support
@@ -59,46 +62,57 @@ fun DraggableSettingsCategory(
         label = "elevation",
     )
 
-    Row(
+    if (!isEditMode) {
+        PreferenceCategory(
+            label = stringResource(id = category.labelResId),
+            description = description,
+            iconResource = category.iconResId,
+            onNavigate = onNavigate,
+            isSelected = isSelected,
+            modifier = modifier
+                .fillMaxWidth()
+                .alpha(if (!category.isVisible) 0.5f else 1f)
+                .combinedClickable(
+                    onClick = onNavigate,
+                    onLongClick = onLongPress,
+                ),
+        )
+        return
+    }
+
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .alpha(if (!category.isVisible && !isEditMode) 0.5f else 1f),
-        verticalAlignment = Alignment.CenterVertically,
+            .alpha(if (!category.isVisible) 0.55f else 1f),
+        shape = ListItemDefaults.shapes().shape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = elevation,
     ) {
-        // Drag handle (only visible in edit mode)
-        if (isEditMode) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(
                 imageVector = Icons.Rounded.DragHandle,
                 contentDescription = "Drag to reorder",
                 modifier = Modifier
-                    .padding(start = 8.dp)
+                    .padding(start = 12.dp)
                     .size(24.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
 
-        // Main category card
-        Box(
-            modifier = Modifier.weight(1f),
-        ) {
-            PreferenceCategory(
-                label = stringResource(id = category.labelResId),
-                description = description,
-                iconResource = category.iconResId,
-                onNavigate = run {
-                    val emptyAction: () -> Unit = {}
-                    if (!isEditMode) onNavigate else emptyAction
-                },
-                isSelected = isSelected && !isEditMode,
-                modifier = Modifier.combinedClickable(
-                    onClick = { if (!isEditMode) onNavigate() },
-                    onLongClick = { if (!isEditMode) onLongPress() },
-                ),
-            )
-        }
+            Box(
+                modifier = Modifier.weight(1f),
+            ) {
+                PreferenceCategory(
+                    label = stringResource(id = category.labelResId),
+                    description = description,
+                    iconResource = category.iconResId,
+                    onNavigate = {},
+                    isSelected = false,
+                )
+            }
 
-        // Visibility toggle (only visible in edit mode)
-        if (isEditMode) {
             IconButton(
                 onClick = onToggleVisibility,
                 modifier = Modifier.padding(end = 8.dp),
@@ -184,10 +198,9 @@ fun DraggableSettingsCategoryGroup(
             }
         }
 
-        // Category list with drag support
-        Column {
+        // M3E segmented card list matching upstream PreferenceGroup styling
+        PreferenceGroup {
             var draggedItem by remember { mutableStateOf<Int?>(null) }
-            var targetItem by remember { mutableStateOf<Int?>(null) }
 
             categories.forEachIndexed { index, category ->
                 // Filter based on conditional visibility
@@ -205,7 +218,16 @@ fun DraggableSettingsCategoryGroup(
                         androidx.compose.ui.res.stringResource(id = category.descriptionResId)
                     }
 
-                    Box(
+                    DraggableSettingsCategory(
+                        category = category,
+                        description = description,
+                        isSelected = currentRoute::class == category.route::class,
+                        isEditMode = isEditMode,
+                        onNavigate = { onNavigate(category.route) },
+                        onToggleVisibility = { onToggleVisibility(category.id) },
+                        onLongPress = onToggleEditMode,
+                        sharedTransitionScope = sharedTransitionScope,
+                        animatedVisibilityScope = animatedVisibilityScope,
                         modifier = if (isEditMode) {
                             Modifier.combinedClickable(
                                 onClick = {},
@@ -216,19 +238,7 @@ fun DraggableSettingsCategoryGroup(
                         } else {
                             Modifier
                         },
-                    ) {
-                        DraggableSettingsCategory(
-                            category = category,
-                            description = description,
-                            isSelected = currentRoute::class == category.route::class,
-                            isEditMode = isEditMode,
-                            onNavigate = { onNavigate(category.route) },
-                            onToggleVisibility = { onToggleVisibility(category.id) },
-                            onLongPress = onToggleEditMode,
-                            sharedTransitionScope = sharedTransitionScope,
-                            animatedVisibilityScope = animatedVisibilityScope,
-                        )
-                    }
+                    )
                 }
             }
         }
