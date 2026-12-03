@@ -1001,6 +1001,9 @@
     <string name="switcher_show_label_summary">Show the app name next to its icon</string>
     <string name="switcher_close_all_pill">Close all button at the bottom</string>
     <string name="switcher_close_all_pill_summary">A fixed pill instead of a button after the last card</string>
+    <string name="switcher_close_all">Close all</string>
+    <string name="switcher_layout_managed_hyperos">Managed by HyperOS 2-column grid preset</string>
+    <string name="switcher_layout_managed_slim">Managed by Slim List preset</string>
     <string name="task_menu_force_stop">Force close</string>
 
     <string name="window_corner_radius_label">Screen corner radius</string>

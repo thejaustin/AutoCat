@@ -18,6 +18,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -47,8 +49,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,6 +69,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -130,12 +135,25 @@ private const val FLING_DISMISS_VELOCITY = 700f
 
 private data class SwitcherVisualStyle(
     val themePreset: String,
+    val cardSize: String,
     val isSlim: Boolean,
+    val isHyperOs: Boolean,
+    val isOxygen: Boolean,
+    val isOneUi: Boolean,
     val restingCorner: Dp,
     val pressedCorner: Dp,
     val widthScale: Float,
     val startAlignedHeader: Boolean,
     val cardSpacing: Dp,
+    val useSamsungCloseAllLabel: Boolean,
+)
+
+private data class SlimRowMetrics(
+    val minHeight: Dp,
+    val verticalPadding: Dp,
+    val horizontalPadding: Dp,
+    val iconSize: Dp,
+    val actionButtonSize: Dp,
 )
 
 private fun resolveVisualStyle(
@@ -150,41 +168,71 @@ private fun resolveVisualStyle(
         else -> 1.0f
     }
     val isSlim = themePreset == "slim"
-    val (restingCorner, pressedCorner) = if (isGrid) {
+    val isHyperOs = themePreset == "hyperos"
+    val isOxygen = themePreset == "oxygen"
+    val isOneUi = themePreset == "oneui"
+    val (restingCorner, pressedCorner) = if (isGrid && !isHyperOs && !isSlim) {
         when (themePreset) {
-            "oneui" -> 10.dp to 14.dp
+            "oneui" -> 14.dp to 18.dp
             "oxygen" -> 16.dp to 22.dp
-            "hyperos" -> 14.dp to 20.dp
-            "slim" -> 14.dp to 18.dp
-            else -> 10.dp to 14.dp
+            else -> 12.dp to 18.dp
         }
     } else {
         when (themePreset) {
-            "oneui" -> 12.dp to 16.dp
+            "oneui" -> 18.dp to 24.dp
             "oxygen" -> 22.dp to 28.dp
-            "hyperos" -> 20.dp to 26.dp
+            "hyperos" -> 16.dp to 22.dp
             "slim" -> 16.dp to 20.dp
             else -> 28.dp to 40.dp
         }
     }
-    val startAlignedHeader = isGrid ||
-        themePreset == "oneui" ||
-        themePreset == "oxygen" ||
-        themePreset == "hyperos" ||
-        headerStylePref == "oneui"
+    val startAlignedHeader = when {
+        isOneUi -> false
+        isOxygen || isHyperOs -> true
+        isGrid -> true
+        else -> headerStylePref == "oneui"
+    }
     val cardSpacing = when (themePreset) {
-        "oxygen", "hyperos" -> 10.dp
-        else -> 8.dp
+        "oxygen" -> 12.dp
+
+        "hyperos" -> when (cardSize) {
+            "compact" -> 8.dp
+            "large" -> 14.dp
+            else -> 12.dp
+        }
+
+        "slim" -> when (cardSize) {
+            "compact" -> 6.dp
+            "large" -> 10.dp
+            else -> 8.dp
+        }
+
+        else -> 10.dp
     }
     return SwitcherVisualStyle(
         themePreset = themePreset,
+        cardSize = cardSize,
         isSlim = isSlim,
+        isHyperOs = isHyperOs,
+        isOxygen = isOxygen,
+        isOneUi = isOneUi,
         restingCorner = restingCorner,
         pressedCorner = pressedCorner,
         widthScale = widthScale,
         startAlignedHeader = startAlignedHeader,
         cardSpacing = cardSpacing,
+        useSamsungCloseAllLabel = isOneUi,
     )
+}
+
+private fun formatRecentCountLabel(
+    filteredCount: Int,
+    totalCount: Int,
+    isFiltering: Boolean,
+): String = when {
+    isFiltering -> "$filteredCount of $totalCount ${if (totalCount == 1) "app" else "apps"}"
+    filteredCount == 1 -> "1 recent app"
+    else -> "$filteredCount recent apps"
 }
 
 private data class TaskPowerActions(
@@ -266,7 +314,12 @@ private fun TaskSwitcherScreen(
     val visualStyle = remember(themePreset, cardSize, gridLayout, headerStylePref) {
         resolveVisualStyle(themePreset, cardSize, gridLayout, headerStylePref)
     }
-    val isFullScreenLayout = gridLayout || visualStyle.isSlim
+    val effectiveGridLayout = gridLayout && !visualStyle.isSlim && !visualStyle.isHyperOs
+    val isFullScreenLayout = effectiveGridLayout ||
+        visualStyle.isSlim ||
+        visualStyle.isHyperOs ||
+        visualStyle.isOxygen ||
+        visualStyle.isOneUi
     // A blurred backdrop needs less dimming to keep the cards readable
     val scrimAlpha = remember { if (switcherPrefs.switcherBlur.get() == "none") 0.55f else 0.32f }
     var availability by remember { mutableStateOf(repository.availability()) }
@@ -425,12 +478,26 @@ private fun TaskSwitcherScreen(
             }
         },
     )
-    val showTopOverflow = !gridLayout &&
+    val isFiltering = searchQuery.isNotBlank()
+    val countLabel = formatRecentCountLabel(
+        filteredCount = visibleTasks.size,
+        totalCount = tasks.size,
+        isFiltering = isFiltering,
+    )
+    val clearAllLabel = stringResource(
+        if (visualStyle.useSamsungCloseAllLabel) R.string.switcher_close_all else R.string.recents_clear_all,
+    )
+    val showTopOverflow = !effectiveGridLayout &&
         (showOverflowPref || capabilities.cleanBackgroundRam == PowerActionMode.DirectPlus)
     val showTopBar = availability == TaskSwitcherRepository.Availability.Ready &&
         !loading &&
         tasks.isNotEmpty() &&
         (showSearch || showTopOverflow)
+    val topBarInset = when {
+        !showTopBar -> 12.dp
+        searchExpanded -> 84.dp
+        else -> 64.dp
+    }
 
     Box(
         modifier = modifier
@@ -493,6 +560,7 @@ private fun TaskSwitcherScreen(
                         }
                     }
                     val closeAllPill = remember { switcherPrefs.switcherCloseAllPill.get() }
+                    val showActiveAppsPill = remember { switcherPrefs.switcherActiveAppsPill.get() }
                     val open: (RecentTask, IntRect) -> Unit = { task, bounds ->
                         scope.launch {
                             if (repository.open(task.taskId, rootView, bounds)) onDismiss()
@@ -519,6 +587,7 @@ private fun TaskSwitcherScreen(
                             visualStyle.isSlim -> {
                                 SlimTaskList(
                                     tasks = visibleTasks,
+                                    countLabel = countLabel,
                                     repository = repository,
                                     visualStyle = visualStyle,
                                     lockedPackages = lockedPackages,
@@ -527,13 +596,32 @@ private fun TaskSwitcherScreen(
                                     onRemove = remove,
                                     onWindowMode = windowMode,
                                     onClearAll = clearAll,
-                                    topInset = if (showTopBar) 64.dp else 12.dp,
+                                    topInset = topBarInset,
                                 )
                             }
 
-                            gridLayout -> {
+                            visualStyle.isHyperOs -> {
+                                HyperOsTaskGrid(
+                                    tasks = visibleTasks,
+                                    countLabel = countLabel,
+                                    showCountPill = showActiveAppsPill || isFiltering,
+                                    repository = repository,
+                                    visualStyle = visualStyle,
+                                    lockedPackages = lockedPackages,
+                                    powerActions = powerActions,
+                                    onOpen = open,
+                                    onRemove = remove,
+                                    onWindowMode = windowMode,
+                                    onClearAll = clearAll,
+                                    topInset = topBarInset,
+                                )
+                            }
+
+                            effectiveGridLayout -> {
                                 TaskGrid(
                                     tasks = visibleTasks,
+                                    countLabel = countLabel,
+                                    clearAllLabel = clearAllLabel,
                                     repository = repository,
                                     visualStyle = visualStyle,
                                     lockedPackages = lockedPackages,
@@ -543,15 +631,176 @@ private fun TaskSwitcherScreen(
                                     onWindowMode = windowMode,
                                     rows = switcherPrefs.switcherGridRows.get().toIntOrNull()?.coerceIn(2, 3) ?: 2,
                                     mini = switcherPrefs.switcherMiniMode.get(),
-                                    showPill = remember { switcherPrefs.switcherActiveAppsPill.get() },
+                                    showPill = showActiveAppsPill || isFiltering,
                                     showClearAll = remember { switcherPrefs.switcherGridCloseAll.get() },
                                     swapPills = remember { switcherPrefs.switcherSwapPills.get() },
-                                    showOverflow = showOverflowPref,
+                                    showOverflow = showOverflowPref || capabilities.cleanBackgroundRam == PowerActionMode.DirectPlus,
                                     onClearAll = clearAll,
                                 )
                             }
 
+                            visualStyle.isOxygen -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = topBarInset, bottom = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    if (isFiltering) {
+                                        RecentCountPill(
+                                            label = countLabel,
+                                            modifier = Modifier.padding(bottom = 8.dp),
+                                        )
+                                    }
+                                    if (visibleTasks.isEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "No matching apps",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            TaskRow(
+                                                tasks = visibleTasks,
+                                                repository = repository,
+                                                listState = listState,
+                                                visualStyle = visualStyle,
+                                                lockedPackages = lockedPackages,
+                                                powerActions = powerActions,
+                                                onOpen = open,
+                                                onRemove = remove,
+                                                onWindowMode = windowMode,
+                                                onClearAll = clearAll,
+                                                showClearAll = false,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        OxygenIconScrubber(
+                                            tasks = visibleTasks,
+                                            focusedIndex = focused,
+                                            lockedPackages = lockedPackages,
+                                            cardSize = visualStyle.cardSize,
+                                            onSelectIndex = { index ->
+                                                if (index in visibleTasks.indices) {
+                                                    scope.launch { listState.animateScrollToItem(index) }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    FilledTonalButton(
+                                        onClick = clearAll,
+                                        shapes = ButtonDefaults.shapes(
+                                            shape = CircleShape,
+                                            pressedShape = RoundedCornerShape(14.dp),
+                                        ),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                                        modifier = Modifier.height(38.dp),
+                                    ) {
+                                        Text(
+                                            text = clearAllLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                }
+                            }
+
+                            visualStyle.isOneUi -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = topBarInset, bottom = 20.dp),
+                                    verticalArrangement = Arrangement.Bottom,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    if (isFiltering) {
+                                        RecentCountPill(
+                                            label = countLabel,
+                                            modifier = Modifier.padding(bottom = 10.dp),
+                                        )
+                                    }
+                                    if (visibleTasks.isEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "No matching apps",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    } else {
+                                        TaskRow(
+                                            tasks = visibleTasks,
+                                            repository = repository,
+                                            listState = listState,
+                                            visualStyle = visualStyle,
+                                            lockedPackages = lockedPackages,
+                                            powerActions = powerActions,
+                                            onOpen = open,
+                                            onRemove = remove,
+                                            onWindowMode = windowMode,
+                                            onClearAll = clearAll,
+                                            showClearAll = false,
+                                        )
+                                        Spacer(modifier = Modifier.height(18.dp))
+                                        ActionRow(
+                                            repository = repository,
+                                            focusedTask = visibleTasks.getOrNull(focused),
+                                            lockedPackages = lockedPackages,
+                                            onToggleLock = powerActions.onToggleLock,
+                                            onDone = onDismiss,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    FilledTonalButton(
+                                        onClick = clearAll,
+                                        shapes = ButtonDefaults.shapes(
+                                            shape = CircleShape,
+                                            pressedShape = RoundedCornerShape(14.dp),
+                                        ),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                                        modifier = Modifier.width(184.dp).height(42.dp),
+                                    ) {
+                                        Text(
+                                            text = clearAllLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                }
+                            }
+
                             else -> {
+                                if (isFiltering) {
+                                    Spacer(modifier = Modifier.height(if (searchExpanded) 52.dp else 0.dp))
+                                    RecentCountPill(
+                                        label = countLabel,
+                                        modifier = Modifier.padding(bottom = 12.dp),
+                                    )
+                                }
                                 if (visibleTasks.isEmpty()) {
                                     Text(
                                         text = "No matching apps",
@@ -594,7 +843,7 @@ private fun TaskSwitcherScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 modifier = Modifier.width(180.dp).height(40.dp),
                             ) {
-                                Text(text = stringResource(R.string.recents_clear_all), style = MaterialTheme.typography.labelLarge)
+                                Text(text = clearAllLabel, style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -612,6 +861,7 @@ private fun TaskSwitcherScreen(
                 },
                 onSearchQueryChange = { searchQuery = it },
                 showOverflow = showTopOverflow,
+                clearAllLabel = clearAllLabel,
                 capabilities = capabilities,
                 onClearAll = clearAll,
                 onCleanBackgroundRam = powerActions.onCleanBackgroundRam,
@@ -674,6 +924,7 @@ private fun SwitcherTopBar(
     onSearchExpandedChange: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     showOverflow: Boolean,
+    clearAllLabel: String,
     capabilities: SwitcherCapabilities,
     onClearAll: () -> Unit,
     onCleanBackgroundRam: () -> Unit,
@@ -743,7 +994,7 @@ private fun SwitcherTopBar(
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.recents_clear_all)) },
+                        text = { Text(clearAllLabel) },
                         onClick = {
                             overflowOpen = false
                             onClearAll()
@@ -862,7 +1113,7 @@ private fun ActionRow(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun TaskRow(
     tasks: List<RecentTask>,
@@ -878,9 +1129,26 @@ private fun TaskRow(
     showClearAll: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val screenWidth = LocalConfiguration.current.screenWidthDp
-    val cardWidth = (screenWidth * 0.62f * visualStyle.widthScale)
-        .coerceIn(screenWidth * 0.44f, screenWidth * 0.82f)
+    val config = LocalConfiguration.current
+    val screenWidth = config.screenWidthDp
+    val screenHeight = config.screenHeightDp
+    val baseFraction = when {
+        visualStyle.isOxygen -> 0.64f
+        visualStyle.isOneUi -> 0.60f
+        else -> 0.62f
+    }
+    val reservedHeightDp = when {
+        visualStyle.isOxygen -> 265f
+        visualStyle.isOneUi -> 240f
+        else -> 215f
+    }
+    val maxCardHeightDp = (screenHeight - reservedHeightDp).coerceAtLeast(220f)
+    val maxCardWidthForHeight = maxCardHeightDp * THUMBNAIL_ASPECT
+    val standardWidth = minOf(screenWidth * baseFraction, maxCardWidthForHeight * 0.90f)
+    val maxCardWidth = minOf(screenWidth * 0.82f, maxCardWidthForHeight).coerceAtLeast(100f)
+    val minCardWidth = minOf(screenWidth * 0.42f, maxCardWidth)
+    val cardWidth = (standardWidth * visualStyle.widthScale)
+        .coerceIn(minCardWidth, maxCardWidth)
         .dp
     // Centres the first and last card, like the Pixel switcher
     val edge = ((screenWidth - cardWidth.value) / 2f).coerceAtLeast(16f).dp
@@ -932,6 +1200,505 @@ private fun TaskRow(
     }
 }
 
+@Composable
+private fun RecentCountPill(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f), CircleShape)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
+}
+
+/** OxygenOS / ColorOS bottom interactive app-icon scrubber synced with the carousel above. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun OxygenIconScrubber(
+    tasks: List<RecentTask>,
+    focusedIndex: Int,
+    lockedPackages: Set<String>,
+    cardSize: String,
+    onSelectIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val scrubberState = rememberLazyListState()
+    val clampedFocused = focusedIndex.coerceIn(0, (tasks.size - 1).coerceAtLeast(0))
+    LaunchedEffect(clampedFocused, tasks.size) {
+        if (tasks.isNotEmpty()) {
+            scrubberState.animateScrollToItem(clampedFocused)
+        }
+    }
+    val baseSlotSize = when (cardSize) {
+        "compact" -> 38.dp
+        "large" -> 46.dp
+        else -> 42.dp
+    }
+    val activeSlotSize = baseSlotSize + 6.dp
+    val iconSize = when (cardSize) {
+        "compact" -> 24.dp
+        "large" -> 30.dp
+        else -> 26.dp
+    }
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(activeSlotSize + 8.dp),
+        state = scrubberState,
+        reverseLayout = true,
+        contentPadding = PaddingValues(horizontal = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        itemsIndexed(tasks, key = { _, task -> task.taskId }) { index, task ->
+            val isActive = index == clampedFocused
+            val isLocked = task.component.packageName in lockedPackages
+            val slotSize by animateDpAsState(
+                targetValue = if (isActive) activeSlotSize else baseSlotSize,
+                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                label = "oxygen scrubber slot",
+            )
+            Box(
+                modifier = Modifier
+                    .size(slotSize)
+                    .clip(CircleShape)
+                    .background(
+                        if (isActive) {
+                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                        },
+                    )
+                    .then(
+                        if (isActive) {
+                            Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onSelectIndex(index)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                task.icon?.let { icon ->
+                    Image(
+                        painter = rememberDrawablePainter(icon),
+                        contentDescription = task.label,
+                        modifier = Modifier
+                            .size(iconSize)
+                            .graphicsLayer { alpha = if (isActive) 1f else 0.78f },
+                    )
+                }
+                if (isLocked) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp)
+                            .size(14.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Locked",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(9.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** HyperOS / MIUI 2-column vertical recent-apps grid with centered circular Clear All FAB. */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun HyperOsTaskGrid(
+    tasks: List<RecentTask>,
+    countLabel: String,
+    showCountPill: Boolean,
+    repository: TaskSwitcherRepository,
+    visualStyle: SwitcherVisualStyle,
+    lockedPackages: Set<String>,
+    powerActions: TaskPowerActions,
+    onOpen: (RecentTask, IntRect) -> Unit,
+    onRemove: (RecentTask) -> Unit,
+    onWindowMode: (RecentTask, WindowMode) -> Unit,
+    onClearAll: () -> Unit,
+    topInset: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val gridSpacing = visualStyle.cardSpacing
+    val horizontalPadding = when (visualStyle.cardSize) {
+        "compact" -> 16.dp
+        "large" -> 12.dp
+        else -> 14.dp
+    }
+    val cardAspectRatio = when (visualStyle.cardSize) {
+        "compact" -> 0.68f
+        "large" -> 0.47f
+        else -> 0.56f
+    }
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = topInset),
+        ) {
+            if (showCountPill) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPadding, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RecentCountPill(label = countLabel)
+                }
+            }
+            if (tasks.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No matching apps",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        end = horizontalPadding,
+                        top = 8.dp,
+                        bottom = 96.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                    verticalArrangement = Arrangement.spacedBy(gridSpacing),
+                ) {
+                    items(tasks, key = { it.taskId }) { task ->
+                        HyperOsTaskCard(
+                            task = task,
+                            repository = repository,
+                            visualStyle = visualStyle,
+                            aspectRatio = cardAspectRatio,
+                            isLocked = task.component.packageName in lockedPackages,
+                            powerActions = powerActions,
+                            onOpen = { bounds -> onOpen(task, bounds) },
+                            onRemove = { onRemove(task) },
+                            onWindowMode = { mode -> onWindowMode(task, mode) },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = null,
+                                placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+                                fadeOutSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        FloatingActionButton(
+            onClick = onClearAll,
+            shape = CircleShape,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 20.dp)
+                .size(56.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.recents_clear_all),
+                modifier = Modifier.size(26.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun HyperOsTaskCard(
+    task: RecentTask,
+    repository: TaskSwitcherRepository,
+    visualStyle: SwitcherVisualStyle,
+    aspectRatio: Float,
+    isLocked: Boolean,
+    powerActions: TaskPowerActions,
+    onOpen: (IntRect) -> Unit,
+    onRemove: () -> Unit,
+    onWindowMode: (WindowMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val prefs = remember { PreferenceManager.getInstance(view.context) }
+    val showLabel = remember { prefs.switcherShowLabel.get() }
+    val longPress = remember { prefs.switcherLongPress.get() }
+    val closeLabel = stringResource(R.string.accessibility_close)
+    var bounds by remember { mutableStateOf(IntRect.Zero) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val dismissThreshold = with(LocalDensity.current) { 104.dp.toPx() }
+    val offsetX = remember { Animatable(0f) }
+    val returnSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    var rawOffset by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
+    var crossedThreshold by remember { mutableStateOf(false) }
+    val dragState = rememberDraggableState { delta ->
+        val next = rawOffset + delta
+        rawOffset = next
+        val crossed = abs(next) > dismissThreshold
+        if (crossed != crossedThreshold) {
+            crossedThreshold = crossed
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+    val thumbnail by produceState(initialValue = null as ImageBitmap?, task.taskId) {
+        value = repository.loadThumbnail(task.taskId) ?: run {
+            delay(700)
+            repository.loadThumbnail(task.taskId)
+        }
+    }
+    val headerIconSize = when (visualStyle.cardSize) {
+        "compact" -> 18.dp
+        "large" -> 22.dp
+        else -> 20.dp
+    }
+    val pressSource = remember { MutableInteractionSource() }
+    val pressed by pressSource.collectIsPressedAsState()
+    val corner by animateDpAsState(
+        targetValue = if (pressed) visualStyle.pressedCorner else visualStyle.restingCorner,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "hyperos card corner",
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val x = if (dragging) rawOffset else offsetX.value
+                translationX = x
+                alpha = 1f - (abs(x) / (dismissThreshold * 2.4f)).coerceAtMost(if (dismissing) 1f else 0.8f)
+            }
+            .draggable(
+                state = dragState,
+                orientation = Orientation.Horizontal,
+                enabled = !dismissing,
+                onDragStarted = {
+                    rawOffset = offsetX.value
+                    dragging = true
+                    offsetX.stop()
+                },
+                onDragStopped = { velocity ->
+                    crossedThreshold = false
+                    offsetX.snapTo(rawOffset)
+                    dragging = false
+                    val flingDismiss = abs(velocity) > FLING_DISMISS_VELOCITY
+                    val dismiss = flingDismiss || abs(rawOffset) > dismissThreshold
+                    if (dismiss && isLocked) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        Toast.makeText(view.context, "App is locked", Toast.LENGTH_SHORT).show()
+                        offsetX.animateTo(0f, returnSpec, velocity)
+                        rawOffset = 0f
+                    } else if (dismiss) {
+                        dismissing = true
+                        val direction = when {
+                            velocity != 0f -> sign(velocity)
+                            rawOffset != 0f -> sign(rawOffset)
+                            else -> 1f
+                        }
+                        var removed = false
+                        offsetX.animateTo(direction * dismissThreshold * 5f, DismissSpring, velocity) {
+                            if (!removed && abs(value) > dismissThreshold * 2f) {
+                                removed = true
+                                onRemove()
+                            }
+                        }
+                        if (!removed) onRemove()
+                    } else {
+                        offsetX.animateTo(0f, returnSpec, velocity)
+                        rawOffset = 0f
+                    }
+                },
+            )
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("$closeLabel ${task.label}") {
+                        if (isLocked) {
+                            Toast.makeText(view.context, "App is locked", Toast.LENGTH_SHORT).show()
+                        } else {
+                            onRemove()
+                        }
+                        true
+                    },
+                )
+            },
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { menuOpen = true }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    task.icon?.let { icon ->
+                        Image(
+                            painter = rememberDrawablePainter(icon),
+                            contentDescription = null,
+                            modifier = Modifier.size(headerIconSize),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    if (showLabel) {
+                        Text(
+                            text = task.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (isLocked) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Locked",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    if (windowingBadgeLabel(task) != null) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        WindowingModeBadge(task = task)
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        if (isLocked) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            Toast.makeText(view.context, "App is locked", Toast.LENGTH_SHORT).show()
+                        } else {
+                            onRemove()
+                        }
+                    },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = closeLabel,
+                        tint = if (isLocked) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+            TaskActionMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                task = task,
+                repository = repository,
+                isLocked = isLocked,
+                powerActions = powerActions,
+                onWindowMode = onWindowMode,
+                onRemove = onRemove,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspectRatio)
+                .onGloballyPositioned { coords ->
+                    val rect = coords.boundsInWindow()
+                    bounds = IntRect(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt())
+                }
+                .clip(RoundedCornerShape(corner))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .then(
+                    if (isLocked) {
+                        Modifier.border(
+                            width = 1.5.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(corner),
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .combinedClickable(
+                    interactionSource = pressSource,
+                    indication = null,
+                    onClickLabel = "Open ${task.label}",
+                    onClick = { onOpen(bounds) },
+                    onLongClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        when (longPress) {
+                            "split" -> onWindowMode(WindowMode.Split)
+                            "popup" -> onWindowMode(WindowMode.Popup)
+                            "appinfo" -> repository.openAppInfo(task)
+                            else -> menuOpen = true
+                        }
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Crossfade(
+                targetState = thumbnail,
+                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                label = "hyperos thumbnail",
+            ) { image ->
+                if (image != null) {
+                    Image(
+                        bitmap = image,
+                        contentDescription = task.label,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    val tint = remember(task.icon) {
+                        runCatching {
+                            val px = task.icon!!.toBitmap(1, 1).getPixel(0, 0)
+                            Color(px).copy(alpha = 0.22f)
+                        }.getOrDefault(Color.Transparent)
+                    }
+                    Box(modifier = Modifier.fillMaxSize().background(tint), contentAlignment = Alignment.Center) {
+                        task.icon?.let { icon ->
+                            Image(
+                                painter = rememberDrawablePainter(icon),
+                                contentDescription = task.label,
+                                modifier = Modifier.size(44.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * One UI's Good Lock grid: two or three rows of cards that scroll sideways, newest at the right
  * like the carousel. The grid fills the screen with the cards at the bottom, so a card flung up
@@ -941,6 +1708,8 @@ private fun TaskRow(
 @Composable
 private fun TaskGrid(
     tasks: List<RecentTask>,
+    countLabel: String,
+    clearAllLabel: String,
     repository: TaskSwitcherRepository,
     visualStyle: SwitcherVisualStyle,
     lockedPackages: Set<String>,
@@ -979,8 +1748,6 @@ private fun TaskGrid(
         .coerceAtMost(minOf(maxFittedWidth, (config.screenWidthDp * 0.42f).dp))
     val rowHeight = cardWidth / THUMBNAIL_ASPECT + labelHeight
     val gridHeight = rowHeight * rows + spacing * (rows - 1)
-    val pillContainer = MaterialTheme.colorScheme.secondaryContainer
-    val pillContent = MaterialTheme.colorScheme.onSecondaryContainer
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         if (tasks.isEmpty()) {
             Text(
@@ -1014,7 +1781,7 @@ private fun TaskGrid(
                         onRemove = { onRemove(task) },
                         onWindowMode = { mode -> onWindowMode(task, mode) },
                         centerProximity = { 1f },
-                        startAligned = true,
+                        startAligned = !visualStyle.isOneUi,
                         iconOnly = cardWidth < ICON_ONLY_WIDTH,
                         modifier = Modifier
                             .width(cardWidth)
@@ -1024,14 +1791,7 @@ private fun TaskGrid(
             }
         }
         val countPill: @Composable (Modifier) -> Unit = { m ->
-            Text(
-                text = stringResource(R.string.switcher_active_apps, tasks.size),
-                style = MaterialTheme.typography.labelLarge,
-                color = pillContent,
-                modifier = m
-                    .background(pillContainer, CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            RecentCountPill(label = countLabel, modifier = m)
         }
         val clearAllPill: @Composable (Modifier) -> Unit = { m ->
             FilledTonalButton(
@@ -1043,7 +1803,7 @@ private fun TaskGrid(
                 modifier = m.height(40.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                Text(text = stringResource(R.string.recents_clear_all), style = MaterialTheme.typography.labelLarge)
+                Text(text = clearAllLabel, style = MaterialTheme.typography.labelLarge)
             }
         }
         if (showOverflow) {
@@ -1072,7 +1832,7 @@ private fun TaskGrid(
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.recents_clear_all)) },
+                        text = { Text(clearAllLabel) },
                         onClick = {
                             open = false
                             onClearAll()
@@ -1114,6 +1874,7 @@ private fun TaskGrid(
 @Composable
 private fun SlimTaskList(
     tasks: List<RecentTask>,
+    countLabel: String,
     repository: TaskSwitcherRepository,
     visualStyle: SwitcherVisualStyle,
     lockedPackages: Set<String>,
@@ -1177,14 +1938,7 @@ private fun SlimTaskList(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = stringResource(R.string.switcher_active_apps, tasks.size),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            RecentCountPill(label = countLabel)
             FilledTonalButton(
                 onClick = onClearAll,
                 shapes = ButtonDefaults.shapes(
@@ -1200,7 +1954,7 @@ private fun SlimTaskList(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SlimTaskRow(
     task: RecentTask,
@@ -1241,11 +1995,36 @@ private fun SlimTaskRow(
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "slim row corner",
     )
-    val iconSize = (36f * visualStyle.widthScale).coerceIn(28f, 44f).dp
+    val metrics = when (visualStyle.cardSize) {
+        "compact" -> SlimRowMetrics(
+            minHeight = 52.dp,
+            verticalPadding = 6.dp,
+            horizontalPadding = 10.dp,
+            iconSize = 28.dp,
+            actionButtonSize = 32.dp,
+        )
+
+        "large" -> SlimRowMetrics(
+            minHeight = 76.dp,
+            verticalPadding = 14.dp,
+            horizontalPadding = 14.dp,
+            iconSize = 44.dp,
+            actionButtonSize = 42.dp,
+        )
+
+        else -> SlimRowMetrics(
+            minHeight = 64.dp,
+            verticalPadding = 10.dp,
+            horizontalPadding = 12.dp,
+            iconSize = 36.dp,
+            actionButtonSize = 36.dp,
+        )
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = metrics.minHeight)
             .graphicsLayer {
                 val x = if (dragging) rawOffset else offsetX.value
                 translationX = x
@@ -1298,6 +2077,17 @@ private fun SlimTaskRow(
             }
             .clip(RoundedCornerShape(corner))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f))
+            .then(
+                if (isLocked) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(corner),
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .combinedClickable(
                 interactionSource = pressSource,
                 indication = null,
@@ -1313,72 +2103,57 @@ private fun SlimTaskRow(
                     }
                 },
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = metrics.horizontalPadding, vertical = metrics.verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         task.icon?.let { icon ->
             Image(
                 painter = rememberDrawablePainter(icon),
                 contentDescription = null,
-                modifier = Modifier.size(iconSize),
+                modifier = Modifier.size(metrics.iconSize),
             )
             Spacer(modifier = Modifier.width(12.dp))
         }
-        Column(modifier = Modifier.weight(1f)) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(
                 text = task.label,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
-            val hasWindowBadge = windowingBadgeLabel(task) != null
-            if (hasWindowBadge || isLocked) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    WindowingModeBadge(task = task)
-                    if (isLocked) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = "Locked",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(11.dp),
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "Locked",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
-                }
-            }
+            WindowingModeBadge(task = task)
         }
+        Spacer(modifier = Modifier.width(4.dp))
         IconButton(
             onClick = { powerActions.onToggleLock(task) },
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier
+                .size(metrics.actionButtonSize)
+                .clip(CircleShape)
+                .background(
+                    if (isLocked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                ),
         ) {
             Icon(
                 imageVector = if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                 contentDescription = if (isLocked) "Unlock" else "Lock",
-                tint = if (isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (isLocked) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                },
                 modifier = Modifier.size(18.dp),
             )
         }
         Box {
             IconButton(
                 onClick = { menuOpen = true },
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(metrics.actionButtonSize),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
@@ -1407,7 +2182,7 @@ private fun SlimTaskRow(
                     onRemove()
                 }
             },
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier.size(metrics.actionButtonSize),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
@@ -1454,6 +2229,7 @@ private fun TaskActionMenu(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val caps = powerActions.capabilities
     val isAlwaysOnTop = task.taskId in powerActions.alwaysOnTopTaskIds
     DropdownMenu(
@@ -1540,7 +2316,11 @@ private fun TaskActionMenu(
             text = { Text(stringResource(R.string.accessibility_close)) },
             onClick = {
                 onDismissRequest()
-                onRemove()
+                if (isLocked) {
+                    Toast.makeText(context, "App is locked", Toast.LENGTH_SHORT).show()
+                } else {
+                    onRemove()
+                }
             },
         )
     }
@@ -1563,7 +2343,14 @@ private fun TaskCard(
 ) {
     val view = LocalView.current
     val prefs = remember { PreferenceManager.getInstance(view.context) }
-    val oneUiHeader = remember(startAligned, visualStyle) { startAligned || visualStyle.startAlignedHeader }
+    val oneUiHeader = remember(startAligned, visualStyle) {
+        if (visualStyle.isOneUi) false else startAligned || visualStyle.startAlignedHeader
+    }
+    val headerIconSize = when {
+        visualStyle.isOneUi && !iconOnly -> 28.dp
+        startAligned -> 24.dp
+        else -> 22.dp
+    }
     val showLabel = remember { prefs.switcherShowLabel.get() } && !iconOnly
     val longPress = remember { prefs.switcherLongPress.get() }
     var bounds by remember { mutableStateOf(IntRect.Zero) }
@@ -1678,7 +2465,7 @@ private fun TaskCard(
                     Image(
                         painter = rememberDrawablePainter(icon),
                         contentDescription = null,
-                        modifier = Modifier.size(if (startAligned) 24.dp else 22.dp),
+                        modifier = Modifier.size(headerIconSize),
                     )
                     if (showLabel || isLocked) {
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1696,14 +2483,38 @@ private fun TaskCard(
                 }
                 if (isLocked) {
                     if (showLabel) {
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = "Locked",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
-                    )
+                    if (visualStyle.isOxygen) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Locked",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            if (!iconOnly) {
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Locked",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Locked",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
             TaskActionMenu(

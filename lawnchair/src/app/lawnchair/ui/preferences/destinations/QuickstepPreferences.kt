@@ -92,6 +92,13 @@ fun QuickstepPreferences(
     ) {
         if (!AutoCatApp.isRecentsEnabled) QuickSwitchIgnoredWarning()
         val recentsTranslucentBackground by prefs.recentsTranslucentBackground.observeAsState()
+        val switcherThemePreset by prefs.switcherThemePreset.observeAsState()
+        val presetManagesLayout = switcherThemePreset == "hyperos" || switcherThemePreset == "slim"
+        val presetLayoutDescription = when (switcherThemePreset) {
+            "hyperos" -> stringResource(R.string.switcher_layout_managed_hyperos)
+            "slim" -> stringResource(R.string.switcher_layout_managed_slim)
+            else -> null
+        }
         PreferenceGroup(heading = stringResource(id = R.string.switcher_group_label)) {
             ListPreference(
                 adapter = prefs.switcherThemePreset.getAdapter(),
@@ -99,7 +106,7 @@ fun QuickstepPreferences(
                     ListPreferenceEntry("pixel") { "Pixel (Material 3 Expressive)" },
                     ListPreferenceEntry("oneui") { "One UI (Samsung)" },
                     ListPreferenceEntry("oxygen") { "OxygenOS / ColorOS" },
-                    ListPreferenceEntry("hyperos") { "HyperOS" },
+                    ListPreferenceEntry("hyperos") { "HyperOS (2-Column Grid)" },
                     ListPreferenceEntry("slim") { "Slim List (Compact)" },
                 ),
                 label = "Switcher theme preset",
@@ -125,6 +132,8 @@ fun QuickstepPreferences(
                     ListPreferenceEntry("grid") { stringResource(R.string.switcher_layout_grid) },
                 ),
                 label = stringResource(R.string.switcher_layout),
+                enabled = !presetManagesLayout,
+                description = presetLayoutDescription,
             )
             ListPreference(
                 adapter = prefs.switcherGridRows.getAdapter(),
@@ -133,6 +142,8 @@ fun QuickstepPreferences(
                     ListPreferenceEntry("3") { stringResource(R.string.switcher_grid_rows_3) },
                 ),
                 label = stringResource(R.string.switcher_grid_rows),
+                enabled = !presetManagesLayout,
+                description = presetLayoutDescription,
             )
             ListPreference(
                 adapter = prefs.switcherBlur.getAdapter(),
