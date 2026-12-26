@@ -455,7 +455,9 @@ private fun TaskSwitcherScreen(
             scope.launch {
                 val ok = repository.forceStop(task.component.packageName)
                 if (ok) {
-                    tasks.remove(task)
+                    tasks.removeAll { it.taskId == task.taskId }
+                    // Android keeps a stopped app's task, so a reload mustn't show it again
+                    dismissedTaskIds.add(task.taskId)
                     Toast.makeText(context, "Force stopped ${task.label}", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "Couldn't force stop ${task.label}", Toast.LENGTH_SHORT).show()
