@@ -446,12 +446,15 @@ class PersonalModel internal constructor(
     private val placed: Map<String, Placement>,
     private val describe: (packageName: String, label: String, androidCategory: Int) -> OrganizationModel.App,
 ) {
-    fun predict(appName: String, packageName: String, androidCategory: Int): PersonalPrediction? {
+    /** @param minConfidence [CLEAR], or [UNSURE] when only the general rules are left to ask */
+    fun predict(appName: String, packageName: String, androidCategory: Int, minConfidence: Float = CLEAR): PersonalPrediction? {
         placed[packageName]?.let {
             return PersonalPrediction(it.tab, 0.95f, "Matches your previous placement in \"${it.folder ?: it.tab}\"", it.folder)
         }
         if (placed.size < MIN_PLACED) return null
-        val best = model.suggest(describe(packageName, appName, androidCategory))?.takeIf { it.tabConfidence >= CLEAR } ?: return null
+        val best = model.suggest(describe(packageName, appName, androidCategory))
+            ?.takeIf { it.tabConfidence >= minConfidence }
+            ?: return null
         val folder = best.folder?.takeIf { best.folderConfidence >= CLEAR }?.substringAfter('\n')
         val reason = if (best.because.isEmpty()) {
             "Learned from where you keep your apps"
@@ -462,12 +465,15 @@ class PersonalModel internal constructor(
         return PersonalPrediction(best.tab, best.tabConfidence.coerceAtMost(0.92f), reason, folder)
     }
 
-    private companion object {
-        /** Below this, a guess is wrong too often to be worth it. */
+    companion object {
+        /** From here a guess is right about nine times out of ten. */
         const val CLEAR = 0.5f
 
+        /** Down to here a guess is still right more often than the general rules. */
+        const val UNSURE = 0.3f
+
         /** Fewer placed apps than this say too little about someone's habits. */
-        const val MIN_PLACED = 3
+        private const val MIN_PLACED = 20
     }
 }
 

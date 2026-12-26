@@ -2,6 +2,7 @@ package app.lawnchair.categorization.stages
 
 import android.content.Context
 import android.util.Log
+import app.lawnchair.categorization.learning.PersonalModel
 import app.lawnchair.categorization.learning.UserCorrectionLearner
 import app.lawnchair.categorization.llm.LLMLogger
 import app.lawnchair.categorization.rules.AppCategoryRules
@@ -125,7 +126,12 @@ class MLCategorizer(
 
         val appTabs = apps.mapNotNull { app ->
             currentCoroutineContext().ensureActive()
-            val learned = personal?.predict(app.label, app.packageName, app.category ?: -1)
+            val learned = personal?.predict(
+                app.label,
+                app.packageName,
+                app.category ?: -1,
+                if (learnedOnly) PersonalModel.CLEAR else PersonalModel.UNSURE,
+            )
             if (learned != null) {
                 return@mapNotNull AppTab(
                     packageName = app.packageName,
