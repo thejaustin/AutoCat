@@ -44,6 +44,21 @@ object AppTraits {
         return names.firstNotNullOfOrNull { name -> tabs.firstOrNull { name in words.getValue(it) } }
     }
 
+    /** Permissions the app asks for, and the system roles its services can fill (keyboard, VPN, tile...). */
+    fun signals(pm: PackageManager, packageName: String): List<String> {
+        val info = try {
+            pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES)
+        } catch (e: PackageManager.NameNotFoundException) {
+            return emptyList()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not read permissions of $packageName", e)
+            return emptyList()
+        }
+        val permissions = info.requestedPermissions.orEmpty().filter { it.startsWith("android.") }.map { it.substringAfterLast('.') }
+        val roles = info.services.orEmpty().mapNotNull { it.permission }.filter { it.startsWith("android.permission.BIND_") }
+        return permissions + roles
+    }
+
     /** Package name to ability bits: browsers, launchers, mail apps and so on say so through their intents. */
     fun abilities(pm: PackageManager): Map<String, Int> {
         val out = HashMap<String, Int>()

@@ -277,6 +277,10 @@ class UserCorrectionLearner(
         val overrides = runCatching { categoryDao.getUserOverriddenApps() }.getOrDefault(emptyList())
         val abilities = AppTraits.abilities(context.packageManager)
 
+        val describe = { packageName: String, label: String, androidCategory: Int ->
+            val signals = AppTraits.signals(context.packageManager, packageName)
+            OrganizationModel.App(packageName, label, androidCategory, abilities[packageName] ?: 0, signals)
+        }
         val placed = LinkedHashMap<String, Placement>()
         val model = OrganizationModel()
         availableTabs.forEach { model.addPlace(it, it, it) }
@@ -284,7 +288,7 @@ class UserCorrectionLearner(
         fun learn(packageName: String, label: String, androidCategory: Int, placement: Placement) {
             if (placed.putIfAbsent(packageName, placement) != null) return
             placement.folder?.let { model.addPlace(placement.key, placement.tab, it) }
-            val app = OrganizationModel.App(packageName, label, androidCategory, abilities[packageName] ?: 0)
+            val app = describe(packageName, label, androidCategory)
             model.learn(app, placement.key)
         }
         val foldersNow = overrides.associate { it.packageName to it.subCategory }
@@ -299,7 +303,7 @@ class UserCorrectionLearner(
             val (label, androidCategory) = resolveAppMetadata(own.packageName, null)
             learn(own.packageName, label, androidCategory, Placement(tab, own.subCategory?.ifBlank { null }))
         }
-        if (placed.isEmpty()) null else PersonalModel(model, placed, abilities)
+        if (placed.isEmpty()) null else PersonalModel(model, placed, describe)
     }
 
     /** One-off prediction. For several apps, use [personalModel]. */
@@ -440,15 +444,14 @@ data class Placement(val tab: String, val folder: String?) {
 class PersonalModel internal constructor(
     private val model: OrganizationModel,
     private val placed: Map<String, Placement>,
-    private val abilities: Map<String, Int>,
+    private val describe: (packageName: String, label: String, androidCategory: Int) -> OrganizationModel.App,
 ) {
     fun predict(appName: String, packageName: String, androidCategory: Int): PersonalPrediction? {
         placed[packageName]?.let {
             return PersonalPrediction(it.tab, 0.95f, "Matches your previous placement in \"${it.folder ?: it.tab}\"", it.folder)
         }
         if (placed.size < MIN_PLACED) return null
-        val app = OrganizationModel.App(packageName, appName, androidCategory, abilities[packageName] ?: 0)
-        val best = model.suggest(app)?.takeIf { it.tabConfidence >= CLEAR } ?: return null
+        val best = model.suggest(describe(packageName, appName, androidCategory))?.takeIf { it.tabConfidence >= CLEAR } ?: return null
         val folder = best.folder?.takeIf { best.folderConfidence >= CLEAR }?.substringAfter('\n')
         val reason = if (best.because.isEmpty()) {
             "Learned from where you keep your apps"
