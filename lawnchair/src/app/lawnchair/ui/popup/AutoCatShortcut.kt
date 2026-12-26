@@ -431,7 +431,7 @@ class AutoCatShortcut {
                             if (ok) "Paused $appLabel" else "Failed to pause $appLabel"
                         } else {
                             val result = withContext(Dispatchers.IO) {
-                                AppStateOps(appContext).suspendApp(packageName)
+                                AppStateOps(appContext).suspendApp(packageName, userId = mItemInfo.user.identifier)
                             }
                             when (result) {
                                 is AppStateResult.Success -> "Paused $appLabel"
@@ -499,14 +499,20 @@ class AutoCatShortcut {
                     if (systemSucceeded) {
                         "Unpaused $appLabel"
                     } else {
-                        when (val result = withContext(Dispatchers.IO) { AppStateOps(appContext).unsuspendApp(packageName) }) {
+                        val unsuspend = withContext(Dispatchers.IO) {
+                            AppStateOps(appContext).unsuspendApp(packageName, mItemInfo.user.identifier)
+                        }
+                        when (val result = unsuspend) {
                             is AppStateResult.Success -> "Unpaused $appLabel"
                             is AppStateResult.Failed -> "Failed to unpause $appLabel: ${result.reason}"
                             is AppStateResult.NoBackend -> "Failed to unpause $appLabel"
                         }
                     }
                 } else {
-                    when (val result = withContext(Dispatchers.IO) { AppStateOps(appContext).unsuspendApp(packageName) }) {
+                    val unsuspend = withContext(Dispatchers.IO) {
+                        AppStateOps(appContext).unsuspendApp(packageName, mItemInfo.user.identifier)
+                    }
+                    when (val result = unsuspend) {
                         is AppStateResult.Success -> "Unpaused $appLabel"
                         is AppStateResult.Failed -> "Failed to unpause $appLabel: ${result.reason}"
                         is AppStateResult.NoBackend -> "No privileged backend available to unpause $appLabel"

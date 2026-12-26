@@ -1,6 +1,7 @@
 package app.lawnchair.backend
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import app.lawnchair.preferences.PreferenceManager
 import app.lawnchair.shizuku.ShizukuManager
@@ -14,6 +15,17 @@ sealed interface AppStateResult {
 
     /** No privileged backend is in play (none available, or the user opted out); caller falls back to the user. */
     data object NoBackend : AppStateResult
+}
+
+/**
+ * How long ShizukuPlus keeps a suspension that AutoCat doesn't renew or lift. Servers without
+ * leases ignore it.
+ */
+data class SuspensionLease(val durationMs: Long, val clearOnBoot: Boolean) {
+    companion object {
+        /** A pause the user asked for: survives reboots, ends if AutoCat is uninstalled or after 30 days. */
+        val Manual = SuspensionLease(30L * 24 * 60 * 60 * 1000, clearOnBoot = false)
+    }
 }
 
 /**
@@ -62,25 +74,45 @@ class AppStateOps(private val context: Context) {
         plusOp = { selector.plusPackageClient()?.installApk(file.absolutePath) == true },
     ) { PackageOps.install(it, file) }
 
-    suspend fun suspendApp(packageName: String): AppStateResult {
+    suspend fun suspendApp(
+        packageName: String,
+        lease: SuspensionLease = SuspensionLease.Manual,
+        userId: Int = currentUserId(),
+    ): AppStateResult {
         val pkg = validatedPackageName(packageName)
             ?: return AppStateResult.Failed("invalid package name")
         return execute(
-            plusOp = { selector.plusPackageClient()?.suspendApp(pkg) == true },
+            // The Plus server only acts on the calling user
+            plusOp = if (userId == currentUserId()) {
+                {
+                    val client = selector.plusPackageClient()
+                    client != null &&
+                        (client.suspendAppWithLease(pkg, lease.durationMs, lease.clearOnBoot) || client.suspendApp(pkg))
+                }
+            } else {
+                null
+            },
         ) { executor ->
-            executor.exec(listOf("pm", "suspend", pkg))
+            executor.exec(listOf("pm", "suspend", "--user", userId.toString(), pkg))
         }
     }
 
-    suspend fun unsuspendApp(packageName: String): AppStateResult {
+    suspend fun unsuspendApp(packageName: String, userId: Int = currentUserId()): AppStateResult {
         val pkg = validatedPackageName(packageName)
             ?: return AppStateResult.Failed("invalid package name")
         return execute(
-            plusOp = { selector.plusPackageClient()?.unsuspendApp(pkg) == true },
+            plusOp = if (userId == currentUserId()) {
+                { selector.plusPackageClient()?.unsuspendApp(pkg) == true }
+            } else {
+                null
+            },
         ) { executor ->
-            executor.exec(listOf("pm", "unsuspend", pkg))
+            executor.exec(listOf("pm", "unsuspend", "--user", userId.toString(), pkg))
         }
     }
+
+    // UserHandle.hashCode() is the user id
+    private fun currentUserId() = Process.myUserHandle().hashCode()
 
     private suspend fun execute(
         allowed: (Backend) -> Boolean = { true },

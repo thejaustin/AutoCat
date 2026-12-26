@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.Process
 import android.provider.Settings
 import android.provider.Telephony
 import android.telecom.TelecomManager
@@ -15,10 +16,13 @@ import app.lawnchair.backend.AppStateOps
 import app.lawnchair.backend.AppStateResult
 import app.lawnchair.backend.BackendSelector
 import app.lawnchair.backend.PlusPackageClient
+import app.lawnchair.backend.SuspensionLease
 import app.lawnchair.data.tab.TabDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +53,13 @@ object ZenSuspensionReconciler {
 
     private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_.]+$")
 
+    /**
+     * Long enough to outlast a night of Do Not Disturb with the phone asleep (renewals only run
+     * while it is awake); also the longest an app stays suspended if AutoCat never comes back.
+     */
+    private val ZEN_LEASE = SuspensionLease(12L * 60 * 60 * 1000, clearOnBoot = true)
+    private const val LEASE_RENEW_MS = 60L * 60 * 1000
+
     /** Packages that must NEVER be suspended or network-restricted under any circumstance. */
     private val STATIC_DENYLIST = setOf(
         "android",
@@ -74,6 +85,8 @@ object ZenSuspensionReconciler {
     private val reconcileMutex = Mutex()
 
     private const val DENYLIST_CACHE_TTL_MS = 60_000L
+
+    private var renewJob: Job? = null
 
     @Volatile
     private var cachedDenylist: Set<String>? = null
@@ -293,17 +306,30 @@ object ZenSuspensionReconciler {
             return
         }
 
+        // Null unless the server offers suspension leases
+        val leased = runCatching { plusClient?.heldLeases() }.getOrNull()?.toSet()
+        if (leased != null) scheduleLeaseRenewal(appContext)
+
         val currentJournal = readJournal(appContext).toMutableSet()
         for (pkg in targetToSuspend) {
             if (pkg in denylist || !pkg.matches(PACKAGE_NAME_REGEX)) continue
 
             if (pkg in currentJournal) {
+                if (leased != null && pkg in leased) {
+                    // A failed renewal leaves the old lease to run out
+                    runCatching {
+                        plusClient?.suspendAppWithLease(pkg, ZEN_LEASE.durationMs, ZEN_LEASE.clearOnBoot)
+                    }
+                    continue
+                }
                 // Already journaled; if Plus client is available and says it's not suspended, retry
                 val alreadySuspended = plusClient?.let {
                     runCatching { it.isAppSuspended(pkg) }.getOrDefault(true)
                 } ?: true
                 if (alreadySuspended) continue
             } else {
+                // Paused by the user or another tool: not Zen's to lift later
+                if (leased != null && runCatching { plusClient?.isAppSuspended(pkg) }.getOrNull() == true) continue
                 // Journal-first protocol: persist synchronously BEFORE calling suspendApp
                 currentJournal.add(pkg)
                 writeJournal(appContext, currentJournal)
@@ -312,6 +338,19 @@ object ZenSuspensionReconciler {
             val suspended = trySuspend(pkg, plusClient, appStateOps)
             if (!suspended) {
                 Log.w(TAG, "Failed to suspend $pkg during Zen Mode; entry kept in safety journal")
+            }
+        }
+    }
+
+    /** Reconciles now and then while Zen suspension lasts, which renews the leases. Call under [reconcileMutex]. */
+    private fun scheduleLeaseRenewal(appContext: Context) {
+        if (renewJob?.isActive == true) return
+        renewJob = scope.launch {
+            while (true) {
+                delay(LEASE_RENEW_MS)
+                if (!isZenAppSuspensionEnabled(appContext) || !ZenModeManager.getInstance(appContext).isZenActive()) break
+                runCatching { reconcile(appContext) }
+                    .onFailure { Log.e(TAG, "Zen lease renewal failed", it) }
             }
         }
     }
@@ -418,11 +457,13 @@ object ZenSuspensionReconciler {
         appStateOps: AppStateOps,
     ): Boolean {
         if (plusClient != null) {
-            if (runCatching { plusClient.suspendApp(packageName) }.getOrDefault(false)) {
-                return true
-            }
+            val suspended = runCatching {
+                plusClient.suspendAppWithLease(packageName, ZEN_LEASE.durationMs, ZEN_LEASE.clearOnBoot) ||
+                    plusClient.suspendApp(packageName)
+            }.getOrDefault(false)
+            if (suspended) return true
         }
-        return appStateOps.suspendApp(packageName) is AppStateResult.Success
+        return appStateOps.suspendApp(packageName, ZEN_LEASE) is AppStateResult.Success
     }
 
     private suspend fun tryUnsuspend(
@@ -442,7 +483,8 @@ object ZenSuspensionReconciler {
         }
         // Safety fallback: even if archivalMethod opted out, try shell executor to prevent user lockout
         val shell = runCatching { selector.shellExecutor() }.getOrNull()
-        return shell?.exec(listOf("pm", "unsuspend", packageName))?.success == true
+        val userId = Process.myUserHandle().hashCode()
+        return shell?.exec(listOf("pm", "unsuspend", "--user", userId.toString(), packageName))?.success == true
     }
 
     private suspend fun computeHiddenPackages(
