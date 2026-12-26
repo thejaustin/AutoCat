@@ -129,9 +129,10 @@ public final class OrganizationModel {
         for (Map.Entry<String, Float> e : score.entrySet()) {
             if (tab.equals(tabs.get(e.getKey())) && !tab.equals(e.getKey())) folders.put(e.getKey(), e.getValue());
         }
-        // Apps loose in the tab only say which tab, so they don't count against its folders.
+        // Similar apps loose in the tab: fewer than in the folder, they don't count against it. More, and loose it is.
         float loose = score.containsKey(tab) ? score.get(tab) : 0;
         String folder = best(folders);
+        if (folder != null && folders.get(folder) < loose) folder = null;
         List<String> because = why.get(folder != null ? folder : tab);
         return new Suggestion(tab, perTab.get(tab) / sum, folder, folder == null ? 0 : folders.get(folder) / (sum - loose),
                 because == null ? new ArrayList<String>() : because);
