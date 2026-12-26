@@ -49,6 +49,10 @@ class SmartLauncherImporter(private val context: Context) {
                             // Extract icons/images
                             else if (entry.name.startsWith("icons/") || entry.name.endsWith(".png") || entry.name.endsWith(".jpg")) {
                                 val iconFile = File(iconsDir, entry.name)
+                                // A crafted backup could name "../../" paths and overwrite the app's own files
+                                if (!iconFile.canonicalPath.startsWith(iconsDir.canonicalPath + File.separator)) {
+                                    throw SecurityException("Unsafe path in backup")
+                                }
                                 iconFile.parentFile?.mkdirs()
                                 FileOutputStream(iconFile).use { output ->
                                     zipIn.copyTo(output)
@@ -59,6 +63,8 @@ class SmartLauncherImporter(private val context: Context) {
                             entry = zipIn.nextEntry
                         }
                     }
+                } catch (e: SecurityException) {
+                    return@withContext ImportResult.Error("The backup contains unsafe file paths")
                 } catch (e: Exception) {
                     // Not a zip or failed to read as zip, assume it's a DB file directly
                     dbFileToUse = tempZipFile

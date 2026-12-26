@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import app.lawnchair.categorization.learning.UserCorrectionLearner
 import app.lawnchair.categorization.llm.LLMLogger
+import app.lawnchair.categorization.rules.AppCategoryRules
+import app.lawnchair.categorization.rules.AppTraits
 import app.lawnchair.data.apps.AppInfo
 import app.lawnchair.data.tab.TabDao
 import app.lawnchair.data.tab.entities.AppTab
@@ -25,8 +27,8 @@ import org.tensorflow.lite.Interpreter
  * running fully offline without requiring an API key.
  *
  * When a trained TFLite model is present at assets/ml/autocat_categorizer.tflite,
- * it uses neural inference. Otherwise it falls back to a keyword-based classifier
- * which covers hundreds of popular apps and common naming patterns.
+ * it uses neural inference. Otherwise it uses [AppCategoryRules]. What the user's own
+ * placements say ([UserCorrectionLearner]) goes before both.
  *
  * Model format (when present):
  *   Input:  float[1][INPUT_SIZE]  — character-frequency feature vector
@@ -61,14 +63,14 @@ class MLCategorizer(
 
     private fun tryLoadModel(): Interpreter? {
         if (context.assets.list(MODEL_ASSET_DIR)?.contains(MODEL_ASSET_NAME) != true) {
-            Log.i(TAG, "No TFLite model in assets – using keyword classifier")
+            Log.i(TAG, "No TFLite model in assets – using the rules")
             return null
         }
         return try {
             val modelBuffer = loadModelFromAssets() ?: return null
             Interpreter(modelBuffer).also { Log.d(TAG, "TFLite model loaded from assets") }
         } catch (e: Exception) {
-            Log.w(TAG, "TFLite model failed to load – using keyword classifier: ${e.message}")
+            Log.w(TAG, "TFLite model failed to load – using the rules: ${e.message}")
             null
         }
     }
@@ -85,14 +87,14 @@ class MLCategorizer(
                 input.channel.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
             }
         } catch (e: Exception) {
-            LLMLogger.logWarning("MLCategorizer", "MODEL_LOAD", "TFLite model could not be read from assets, using keyword classifier", mapOf("error" to (e.message ?: "unknown")))
+            LLMLogger.logWarning("MLCategorizer", "MODEL_LOAD", "TFLite model could not be read from assets, using the rules", mapOf("error" to (e.message ?: "unknown")))
             null
         } finally {
             file.delete()
         }
     }
 
-    /** Releases the TFLite interpreter. The keyword classifier keeps working afterwards. */
+    /** Releases the TFLite interpreter. The rules keep working afterwards. */
     override fun close() {
         synchronized(lock) {
             closed = true
@@ -103,98 +105,64 @@ class MLCategorizer(
 
     // ─── Batch categorize ──────────────────────────────────────────────────
 
-    suspend fun categorizeBatch(apps: List<AppInfo>): Int = withContext(Dispatchers.IO) {
-        val customTabs = categoryDao.getVisibleCustomCategories()
-        if (customTabs.isEmpty()) return@withContext 0
-        val usesModel = interpreter() != null
+    /** Places apps by the user's own habits, then the others by the model or the rules. */
+    suspend fun categorizeBatch(apps: List<AppInfo>): Int = place(apps, learnedOnly = false)
 
-        val tabNames = customTabs.map { it.name }
-        var count = 0
+    /**
+     * Places only the apps whose tab follows from where the user keeps similar ones. Runs before
+     * the LLM: the user's own order beats a general opinion, and nothing has to leave the phone.
+     */
+    suspend fun categorizeLearned(apps: List<AppInfo>): Int = place(apps, learnedOnly = true)
+
+    suspend fun categorize(appInfo: AppInfo): Boolean = place(listOf(appInfo), learnedOnly = false) > 0
+
+    private suspend fun place(apps: List<AppInfo>, learnedOnly: Boolean): Int = withContext(Dispatchers.IO) {
+        val tabNames = categoryDao.getVisibleCustomCategories().map { it.name }
+        if (tabNames.isEmpty() || apps.isEmpty()) return@withContext 0
+        val personal = personalLearner.personalModel(tabNames)
+        val usesModel = !learnedOnly && interpreter() != null
+        val abilities = if (learnedOnly) emptyMap() else AppTraits.abilities(context.packageManager)
 
         val appTabs = apps.mapNotNull { app ->
             currentCoroutineContext().ensureActive()
-            val personal = personalLearner.predictLocally(
-                appName = app.label,
-                packageName = app.packageName,
-                availableTabs = tabNames,
-                androidCategory = app.category ?: -1,
-            )
-            if (personal != null) {
-                count++
+            val learned = personal?.predict(app.label, app.packageName, app.category ?: -1)
+            if (learned != null) {
                 return@mapNotNull AppTab(
                     packageName = app.packageName,
-                    tabName = personal.tabName,
-                    confidence = personal.confidence,
+                    tabName = learned.tabName,
+                    subCategory = learned.subCategory,
+                    confidence = learned.confidence,
                     source = AppTab.SOURCE_ML,
                     isUserOverride = false,
-                    reasoning = personal.reason,
+                    reasoning = learned.reason,
                 )
             }
-            val tabName = classify(app, tabNames) ?: return@mapNotNull null
-            count++
+            if (learnedOnly) return@mapNotNull null
+            val tabName = classify(app, tabNames, abilities[app.packageName] ?: 0) ?: return@mapNotNull null
             AppTab(
                 packageName = app.packageName,
                 tabName = tabName,
                 confidence = CONFIDENCE_ML,
                 source = AppTab.SOURCE_ML,
                 isUserOverride = false,
-                reasoning = if (usesModel) "On-device ML model" else "Keyword classifier",
+                reasoning = if (usesModel) "On-device ML model" else "Name and features of the app",
             )
         }
 
         if (appTabs.isNotEmpty()) {
             categoryDao.insertAppCategories(appTabs)
         }
-        count
-    }
-
-    suspend fun categorize(appInfo: AppInfo): Boolean = withContext(Dispatchers.IO) {
-        val customTabs = categoryDao.getVisibleCustomCategories()
-        if (customTabs.isEmpty()) return@withContext false
-
-        val tabNames = customTabs.map { it.name }
-        val personal = personalLearner.predictLocally(
-            appName = appInfo.label,
-            packageName = appInfo.packageName,
-            availableTabs = tabNames,
-            androidCategory = appInfo.category ?: -1,
-        )
-        if (personal != null) {
-            categoryDao.insertAppCategory(
-                AppTab(
-                    packageName = appInfo.packageName,
-                    tabName = personal.tabName,
-                    confidence = personal.confidence,
-                    source = AppTab.SOURCE_ML,
-                    isUserOverride = false,
-                    reasoning = personal.reason,
-                ),
-            )
-            return@withContext true
-        }
-        val usesModel = interpreter() != null
-        val tabName = classify(appInfo, tabNames) ?: return@withContext false
-
-        val appTab = AppTab(
-            packageName = appInfo.packageName,
-            tabName = tabName,
-            confidence = CONFIDENCE_ML,
-            source = AppTab.SOURCE_ML,
-            isUserOverride = false,
-            reasoning = if (usesModel) "On-device ML model" else "Keyword classifier",
-        )
-        categoryDao.insertAppCategory(appTab)
-        true
+        appTabs.size
     }
 
     // ─── Classification ─────────────────────────────────────────────────────
 
-    private fun classify(appInfo: AppInfo, availableTabs: List<String>): String? {
+    private fun classify(appInfo: AppInfo, availableTabs: List<String>, abilities: Int): String? {
         interpreter()?.let { interp ->
             val result = runTFLiteInference(interp, appInfo, availableTabs)
             if (result != null) return result
         }
-        return keywordClassify(appInfo, availableTabs)
+        return rulesClassify(appInfo, availableTabs, abilities)
     }
 
     // ─── TFLite inference ───────────────────────────────────────────────────
@@ -224,7 +192,7 @@ class MLCategorizer(
             }
         } catch (e: Exception) {
             Log.w(TAG, "TFLite inference failed for ${appInfo.packageName}: ${e.message}")
-            LLMLogger.logWarning("MLCategorizer", "TFLITE_INFERENCE", "TFLite inference failed, falling back to keyword classifier", mapOf("package" to appInfo.packageName, "error" to (e.message ?: "unknown")))
+            LLMLogger.logWarning("MLCategorizer", "TFLITE_INFERENCE", "TFLite inference failed, falling back to the rules", mapOf("package" to appInfo.packageName, "error" to (e.message ?: "unknown")))
             null
         }
     }
@@ -255,18 +223,12 @@ class MLCategorizer(
         return buffer
     }
 
-    // ─── Keyword-based fallback classifier ──────────────────────────────────
+    // ─── Rules, when there is no model ──────────────────────────────────────
 
-    private fun keywordClassify(appInfo: AppInfo, availableTabs: List<String>): String? {
-        val pkg = appInfo.packageName.lowercase()
-        val label = appInfo.label.lowercase()
-        val combined = "$label $pkg"
-
-        val predicted = KEYWORD_RULES.entries.firstOrNull { (_, patterns) ->
-            patterns.any { pattern -> combined.contains(pattern) }
-        }?.key ?: return null
-
-        return findBestMatchingTab(predicted, availableTabs)
+    private fun rulesClassify(appInfo: AppInfo, availableTabs: List<String>, abilities: Int): String? {
+        val result = AppCategoryRules.classify(appInfo.packageName, appInfo.label, appInfo.category ?: -1, abilities)
+        if (result == null || result.confidence < RULES_MIN_CONFIDENCE) return null
+        return AppTraits.tabFor(result.category, availableTabs)
     }
 
     /**
@@ -291,6 +253,7 @@ class MLCategorizer(
         private const val MODEL_ASSET_PATH = "$MODEL_ASSET_DIR/$MODEL_ASSET_NAME"
         private const val CONFIDENCE_ML = 0.60f
         private const val TFLITE_MIN_CONFIDENCE = 0.50f
+        private const val RULES_MIN_CONFIDENCE = 0.60f
 
         // Feature vector size — must match the model's input shape
         private const val INPUT_SIZE = 36 // 26 letters + 10 digits
@@ -305,8 +268,8 @@ class MLCategorizer(
         private val CATEGORY_COUNT = MODEL_CATEGORIES.size
 
         /**
-         * Keyword rules: category → list of substrings to match against
-         * "label packageName" combined string (lowercase).
+         * Search synonyms: category → words people type to find it. Not used for sorting apps;
+         * see [AppCategoryRules] for that.
          */
         val KEYWORD_RULES: Map<String, List<String>> = linkedMapOf(
             "Social" to listOf(

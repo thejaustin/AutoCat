@@ -107,24 +107,30 @@ class CategorizationManager(private val context: Context) {
                 return@withContext
             }
 
+            // Stage 0: where the user keeps similar apps
+            val learnedCount = mlCategorizer.categorizeLearned(uncategorizedApps)
+            val categoriesAfterLearned = categoryDao.getAllAppCategories().associateBy { it.packageName }
+            val notLearned = uncategorizedApps.filter { !categoriesAfterLearned.containsKey(it.packageName) }
+            android.util.Log.d(TAG, "Stage 0 (Learned) complete: $learnedCount/${uncategorizedApps.size} apps categorized")
+
             // Stage 1: LLM categorizer for custom categories (PRIORITY)
             // Only run if custom categories exist
             val customCategories = categoryDao.getVisibleCustomCategories()
-            val llmCount = if (customCategories.isNotEmpty()) {
-                llmCategorizer.categorizeBatch(uncategorizedApps)
+            val llmCount = if (customCategories.isNotEmpty() && notLearned.isNotEmpty()) {
+                llmCategorizer.categorizeBatch(notLearned)
             } else {
-                android.util.Log.d(TAG, "No custom categories, skipping LLM categorization")
+                android.util.Log.d(TAG, "No custom categories or nothing left, skipping LLM categorization")
                 0
             }
 
             android.util.Log.d(
                 TAG,
-                "Stage 1 (LLM) complete: $llmCount/${uncategorizedApps.size} apps categorized",
+                "Stage 1 (LLM) complete: $llmCount/${notLearned.size} apps categorized",
             )
 
             // Stage 2: On-device ML categorizer (Fallback)
             val categoriesAfterLLM = categoryDao.getAllAppCategories().associateBy { it.packageName }
-            val stillUncategorized = uncategorizedApps.filter { app ->
+            val stillUncategorized = notLearned.filter { app ->
                 !categoriesAfterLLM.containsKey(app.packageName)
             }
 
@@ -217,19 +223,31 @@ class CategorizationManager(private val context: Context) {
                 totalCount = apps.size,
             )
 
+            // Stage 0: where the user keeps similar apps. Their own placements stay as they are.
+            val placedByUser = categoryDao.getAllAppCategories().map { it.packageName }.toSet()
+            val open = apps.filter { it.packageName !in placedByUser }
+            val learnedCount = mlCategorizer.categorizeLearned(open)
+            android.util.Log.d(TAG, "Stage 0 (Learned) complete: $learnedCount/${open.size} apps categorized")
+            val categoriesAfterLearned = categoryDao.getAllAppCategories().associateBy { it.packageName }
+            val notLearned = open.filter { !categoriesAfterLearned.containsKey(it.packageName) }
+
             // Stage 1: LLM categorizer for custom categories (PRIORITY)
             android.util.Log.d(
                 TAG,
-                "Starting Stage 1 (LLM) for ${apps.size} apps",
+                "Starting Stage 1 (LLM) for ${notLearned.size} apps",
             )
 
-            val llmCount = llmCategorizer.categorizeBatch(apps) { progress ->
-                _progress.value = progress
+            val llmCount = if (notLearned.isEmpty()) {
+                0
+            } else {
+                llmCategorizer.categorizeBatch(notLearned) { progress ->
+                    _progress.value = progress
+                }
             }
 
             android.util.Log.d(
                 TAG,
-                "Stage 1 (LLM) complete: $llmCount/${apps.size} apps categorized",
+                "Stage 1 (LLM) complete: $llmCount/${notLearned.size} apps categorized",
             )
 
             // Get uncategorized apps for Stage 2 (ML on-device fallback)
@@ -242,7 +260,7 @@ class CategorizationManager(private val context: Context) {
                 _progress.value = CategorizationProgress(
                     isRunning = true,
                     currentStage = "ML (On-device)",
-                    processedCount = llmCount,
+                    processedCount = learnedCount + llmCount,
                     totalCount = apps.size,
                 )
                 android.util.Log.d(
@@ -269,7 +287,7 @@ class CategorizationManager(private val context: Context) {
                 _progress.value = CategorizationProgress(
                     isRunning = true,
                     currentStage = "Built-in",
-                    processedCount = llmCount + mlCount,
+                    processedCount = learnedCount + llmCount + mlCount,
                     totalCount = apps.size,
                 )
 
@@ -341,7 +359,7 @@ class CategorizationManager(private val context: Context) {
     /**
      * Categorizes a single newly installed app.
      *
-     * Uses multi-stage pipeline: built-in categorizer first, then LLM if needed.
+     * On-device first (learned habits, then rules), then the declared category, then the LLM.
      *
      * @param packageName The package name of the new app
      */
@@ -349,33 +367,19 @@ class CategorizationManager(private val context: Context) {
         try {
             val appInfo = metadataProvider.getAppInfo(packageName) ?: return@withContext
 
-            // Stage 1: Try built-in categorizer
-            var categorized = builtInCategorizer.categorize(appInfo)
-
-            if (categorized) {
-                val appTab = categoryDao.getAppCategory(packageName)
-                appProvider.updateCacheForApp(packageName, appTab?.tabName)
+            // What the user does with similar apps and what the app is known for come first, then
+            // the category it declares, and the LLM only when nothing on the phone knows.
+            val stage = when {
+                mlCategorizer.categorize(appInfo) -> "on-device"
+                builtInCategorizer.categorize(appInfo) -> "built-in"
+                llmCategorizer.categorize(appInfo) -> "LLM"
+                else -> null
+            }
+            if (stage != null) {
+                android.util.Log.d(TAG, "Categorized new app ($stage): $packageName")
+                appProvider.updateCacheForApp(packageName, categoryDao.getAppCategory(packageName)?.tabName)
             } else {
-                // Stage 2: Try on-device ML categorizer
-                categorized = mlCategorizer.categorize(appInfo)
-
-                if (categorized) {
-                    android.util.Log.d(TAG, "Categorized new app (ML): $packageName")
-                    val appTab = categoryDao.getAppCategory(packageName)
-                    appProvider.updateCacheForApp(packageName, appTab?.tabName)
-                } else {
-                    // Stage 3: Try LLM categorizer
-                    categorized = llmCategorizer.categorize(appInfo)
-
-                    if (categorized) {
-                        android.util.Log.d(TAG, "Categorized new app (LLM): $packageName")
-                        // Update cache with the new category
-                        val appTab = categoryDao.getAppCategory(packageName)
-                        appProvider.updateCacheForApp(packageName, appTab?.tabName)
-                    } else {
-                        android.util.Log.d(TAG, "Could not categorize new app: $packageName")
-                    }
-                }
+                android.util.Log.d(TAG, "Could not categorize new app: $packageName")
             }
 
             // Record pending adaptive suggestion when cadence == ON_INSTALL (non-intrusive, background only)

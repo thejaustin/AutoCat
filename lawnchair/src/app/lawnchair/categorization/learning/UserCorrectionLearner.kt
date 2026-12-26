@@ -5,14 +5,14 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.util.Log
 import app.lawnchair.categorization.AccuracyTracker
+import app.lawnchair.categorization.rules.AppTraits
+import app.lawnchair.categorization.rules.OrganizationModel
 import app.lawnchair.data.tab.TabDao
 import app.lawnchair.data.tab.TabDatabase
 import app.lawnchair.data.tab.UserOrganizationDao
 import app.lawnchair.data.tab.entities.AppTab
 import app.lawnchair.data.tab.entities.UserOrganizationEvent
 import app.lawnchair.preferences.PreferenceManager
-import kotlin.math.exp
-import kotlin.math.ln
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -266,119 +266,49 @@ class UserCorrectionLearner(
     }
 
     /**
-     * Lightweight on-device personal Naive Bayes classifier trained instantaneously from the
-     * user's own folder moves and overrides. Handles custom folders 100% offline with zero GPU.
+     * Learns from the user's own folder moves and overrides (imported ones included). Runs offline.
+     * Build it once per batch: [PersonalModel.predict] is cheap, reading the history is not.
      */
+    suspend fun personalModel(availableTabs: List<String>): PersonalModel? = withContext(Dispatchers.IO) {
+        if (availableTabs.isEmpty()) return@withContext null
+
+        val tabs = availableTabs.associateBy { it.lowercase() }
+        val events = runCatching { organizationDao.getAllEvents() }.getOrDefault(emptyList())
+        val overrides = runCatching { categoryDao.getUserOverriddenApps() }.getOrDefault(emptyList())
+        val abilities = AppTraits.abilities(context.packageManager)
+
+        val placed = LinkedHashMap<String, Placement>()
+        val model = OrganizationModel()
+        availableTabs.forEach { model.addPlace(it, it, it) }
+
+        fun learn(packageName: String, label: String, androidCategory: Int, placement: Placement) {
+            if (placed.putIfAbsent(packageName, placement) != null) return
+            placement.folder?.let { model.addPlace(placement.key, placement.tab, it) }
+            val app = OrganizationModel.App(packageName, label, androidCategory, abilities[packageName] ?: 0)
+            model.learn(app, placement.key)
+        }
+        val foldersNow = overrides.associate { it.packageName to it.subCategory }
+        // Newest first, so an app's latest move wins over older ones and over its stored tab.
+        for (event in events) {
+            val tab = tabs[event.targetFolder.lowercase()] ?: continue
+            val folder = foldersNow[event.packageName]?.ifBlank { null }
+            learn(event.packageName, event.appName, event.androidCategory, Placement(tab, folder))
+        }
+        for (own in overrides) {
+            val tab = tabs[own.tabName.lowercase()] ?: continue
+            val (label, androidCategory) = resolveAppMetadata(own.packageName, null)
+            learn(own.packageName, label, androidCategory, Placement(tab, own.subCategory?.ifBlank { null }))
+        }
+        if (placed.isEmpty()) null else PersonalModel(model, placed, abilities)
+    }
+
+    /** One-off prediction. For several apps, use [personalModel]. */
     suspend fun predictLocally(
         appName: String,
         packageName: String,
         availableTabs: List<String>,
         androidCategory: Int = -1,
-    ): PersonalPrediction? = withContext(Dispatchers.IO) {
-        if (availableTabs.isEmpty()) return@withContext null
-
-        val availableLookup = availableTabs.associateBy { it.lowercase() }
-        val events = runCatching { organizationDao.getAllEvents() }.getOrDefault(emptyList())
-        val overrides = runCatching { categoryDao.getUserOverriddenApps() }.getOrDefault(emptyList())
-
-        // Exact package recall first
-        val exactMove = events.firstOrNull { it.packageName == packageName }
-        if (exactMove != null) {
-            availableLookup[exactMove.targetFolder.lowercase()]?.let { matchedTab ->
-                return@withContext PersonalPrediction(
-                    tabName = matchedTab,
-                    confidence = 0.95f,
-                    reason = "Matches your previous placement in \"$matchedTab\"",
-                )
-            }
-        }
-
-        // Build per-folder feature counts from events + user overrides (deduplicated by package)
-        data class TrainingSample(
-            val packageName: String,
-            val appName: String,
-            val androidCategory: Int,
-            val targetTab: String,
-        )
-
-        val samplesByPkg = LinkedHashMap<String, TrainingSample>()
-        for (ev in events) {
-            val matchedTab = availableLookup[ev.targetFolder.lowercase()] ?: continue
-            samplesByPkg.putIfAbsent(
-                ev.packageName,
-                TrainingSample(ev.packageName, ev.appName, ev.androidCategory, matchedTab),
-            )
-        }
-        for (ov in overrides) {
-            val matchedTab = availableLookup[ov.tabName.lowercase()] ?: continue
-            samplesByPkg.putIfAbsent(
-                ov.packageName,
-                TrainingSample(ov.packageName, ov.packageName.substringAfterLast('.'), -1, matchedTab),
-            )
-        }
-
-        val samples = samplesByPkg.values.toList()
-        if (samples.size < MIN_PERSONAL_ML_SAMPLES) return@withContext null
-
-        val classDocs = samples.groupBy { it.targetTab }
-        if (classDocs.size < 2 && samples.size < 3) return@withContext null
-
-        val vocab = mutableSetOf<String>()
-        val classTokenCounts = mutableMapOf<String, MutableMap<String, Int>>()
-        val classTotalTokens = mutableMapOf<String, Int>()
-
-        for ((tab, docs) in classDocs) {
-            val counts = mutableMapOf<String, Int>()
-            var totalTokens = 0
-            for (doc in docs) {
-                val feats = extractFeatures(doc.appName, doc.packageName, doc.androidCategory)
-                for (f in feats) {
-                    vocab += f
-                    counts[f] = (counts[f] ?: 0) + 1
-                    totalTokens++
-                }
-            }
-            classTokenCounts[tab] = counts
-            classTotalTokens[tab] = totalTokens
-        }
-
-        val queryFeatures = extractFeatures(appName, packageName, androidCategory)
-        val matchedFeatures = queryFeatures.filter { it in vocab }
-        if (matchedFeatures.isEmpty()) return@withContext null
-
-        val vocabSize = vocab.size.coerceAtLeast(1)
-        val totalDocs = samples.size.toDouble()
-
-        val logScores = classDocs.mapValues { (tab, docs) ->
-            var score = ln(docs.size.toDouble() / totalDocs)
-            val counts = classTokenCounts[tab] ?: emptyMap()
-            val denom = (classTotalTokens[tab] ?: 0) + vocabSize
-            for (feat in matchedFeatures) {
-                val weight = if (feat.startsWith("prefix:") || feat.startsWith("acat:")) 2.0 else 1.0
-                score += weight * ln(((counts[feat] ?: 0) + 1.0) / denom)
-            }
-            score
-        }
-
-        val maxLog = logScores.values.maxOrNull() ?: return@withContext null
-        val expScores = logScores.mapValues { exp(it.value - maxLog) }
-        val sumExp = expScores.values.sum().coerceAtLeast(1e-9)
-        val sorted = expScores.entries
-            .map { it.key to (it.value / sumExp).toFloat() }
-            .sortedByDescending { it.second }
-
-        val top = sorted.firstOrNull() ?: return@withContext null
-        val runnerUpProb = sorted.getOrNull(1)?.second ?: 0f
-
-        if (top.second >= MIN_PERSONAL_ML_CONFIDENCE && (top.second - runnerUpProb) >= MIN_PERSONAL_ML_MARGIN) {
-            return@withContext PersonalPrediction(
-                tabName = top.first,
-                confidence = top.second.coerceAtMost(0.92f),
-                reason = "Learned locally from your custom organization (${matchedFeatures.size} matching signals)",
-            )
-        }
-        null
-    }
+    ): PersonalPrediction? = personalModel(availableTabs)?.predict(appName, packageName, androidCategory)
 
     /**
      * Analyzes categorization accuracy by comparing LLM results with user overrides.
@@ -423,21 +353,6 @@ class UserCorrectionLearner(
         }
     }
 
-    private fun extractFeatures(appName: String, packageName: String, androidCategory: Int): List<String> {
-        val feats = mutableListOf<String>()
-        feats += "prefix:${extractPackagePrefix(packageName)}"
-        if (androidCategory >= 0) {
-            feats += "acat:$androidCategory"
-        }
-        val tokens = (appName + " " + packageName)
-            .lowercase()
-            .split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 3 && it !in STOP_TOKENS }
-            .distinct()
-        tokens.forEach { feats += "tok:$it" }
-        return feats
-    }
-
     private fun extractPackagePrefix(packageName: String): String {
         val parts = packageName.split(".")
         return when {
@@ -460,14 +375,6 @@ class UserCorrectionLearner(
         private const val MAX_CUSTOM_FOLDERS_IN_PROMPT = 5
         private const val MAX_EXEMPLARS_PER_FOLDER = 5
         private const val MAX_RECENT_MOVES_IN_PROMPT = 6
-
-        private const val MIN_PERSONAL_ML_SAMPLES = 3
-        private const val MIN_PERSONAL_ML_CONFIDENCE = 0.72f
-        private const val MIN_PERSONAL_ML_MARGIN = 0.15f
-
-        private val STOP_TOKENS = setOf(
-            "com", "org", "net", "app", "android", "apps", "mobile", "free", "pro", "lite", "client",
-        )
 
         private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -520,7 +427,46 @@ data class PersonalPrediction(
     val tabName: String,
     val confidence: Float,
     val reason: String,
+    /** The user's folder within the tab, when one clearly fits. */
+    val subCategory: String? = null,
 )
+
+/** Where the user keeps an app: a tab, or a folder in a tab. */
+data class Placement(val tab: String, val folder: String?) {
+    internal val key get() = if (folder == null) tab else "$tab\n$folder"
+}
+
+/** What was learned from the user's own placements. See [UserCorrectionLearner.personalModel]. */
+class PersonalModel internal constructor(
+    private val model: OrganizationModel,
+    private val placed: Map<String, Placement>,
+    private val abilities: Map<String, Int>,
+) {
+    fun predict(appName: String, packageName: String, androidCategory: Int): PersonalPrediction? {
+        placed[packageName]?.let {
+            return PersonalPrediction(it.tab, 0.95f, "Matches your previous placement in \"${it.folder ?: it.tab}\"", it.folder)
+        }
+        if (placed.size < MIN_PLACED) return null
+        val app = OrganizationModel.App(packageName, appName, androidCategory, abilities[packageName] ?: 0)
+        val best = model.suggest(app)?.takeIf { it.tabConfidence >= CLEAR } ?: return null
+        val folder = best.folder?.takeIf { best.folderConfidence >= CLEAR }?.substringAfter('\n')
+        val reason = if (best.because.isEmpty()) {
+            "Learned from where you keep your apps"
+        } else {
+            "You keep similar apps there: ${best.because.take(2).joinToString()}"
+        }
+        // Never as certain as a placement the user made.
+        return PersonalPrediction(best.tab, best.tabConfidence.coerceAtMost(0.92f), reason, folder)
+    }
+
+    private companion object {
+        /** Below this, a guess is wrong too often to be worth it. */
+        const val CLEAR = 0.5f
+
+        /** Fewer placed apps than this say too little about someone's habits. */
+        const val MIN_PLACED = 3
+    }
+}
 
 data class AccuracyStats(
     val totalCategorizations: Int,
