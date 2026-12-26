@@ -21,12 +21,7 @@ sealed interface AppStateResult {
  * How long ShizukuPlus keeps a suspension that AutoCat doesn't renew or lift. Servers without
  * leases ignore it.
  */
-data class SuspensionLease(val durationMs: Long, val clearOnBoot: Boolean) {
-    companion object {
-        /** A pause the user asked for: survives reboots, ends if AutoCat is uninstalled or after 30 days. */
-        val Manual = SuspensionLease(30L * 24 * 60 * 60 * 1000, clearOnBoot = false)
-    }
-}
+data class SuspensionLease(val durationMs: Long, val clearOnBoot: Boolean)
 
 /**
  * Archive, disable, enable and install through the [BackendSelector]. A pinned or disabled
@@ -74,9 +69,10 @@ class AppStateOps(private val context: Context) {
         plusOp = { selector.plusPackageClient()?.installApk(file.absolutePath) == true },
     ) { PackageOps.install(it, file) }
 
+    /** Without a [lease] the app stays paused until someone resumes it: what a pause by hand means. */
     suspend fun suspendApp(
         packageName: String,
-        lease: SuspensionLease = SuspensionLease.Manual,
+        lease: SuspensionLease? = null,
         userId: Int = currentUserId(),
     ): AppStateResult {
         val pkg = validatedPackageName(packageName)
@@ -87,7 +83,10 @@ class AppStateOps(private val context: Context) {
                 {
                     val client = selector.plusPackageClient()
                     client != null &&
-                        (client.suspendAppWithLease(pkg, lease.durationMs, lease.clearOnBoot) || client.suspendApp(pkg))
+                        (
+                            (lease != null && client.suspendAppWithLease(pkg, lease.durationMs, lease.clearOnBoot)) ||
+                                client.suspendApp(pkg)
+                            )
                 }
             } else {
                 null
