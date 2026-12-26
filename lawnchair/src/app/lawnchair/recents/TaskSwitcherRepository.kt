@@ -26,11 +26,20 @@ import androidx.core.content.FileProvider
 import androidx.core.os.BundleCompat
 import app.lawnchair.backend.BackendSelector
 import app.lawnchair.backend.Capability
+import app.lawnchair.backend.PlusTaskClient
+import app.lawnchair.backend.PlusTaskListener
+import app.lawnchair.backend.TaskEvent
 import app.lawnchair.preferences.PreferenceManager
 import app.lawnchair.shizuku.ShizukuManager
 import app.lawnchair.shizuku.UserService
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 
 data class RecentTask(
@@ -39,6 +48,8 @@ data class RecentTask(
     val label: String,
     val icon: Drawable?,
     val windowingMode: Int = 0,
+    /** Bumped when a new snapshot is ready, so the card reloads it. */
+    val snapshotVersion: Int = 0,
 ) {
     val isPip: Boolean get() = windowingMode == WINDOWING_MODE_PINNED
     val isPopup: Boolean get() = windowingMode == WINDOWING_MODE_FREEFORM
@@ -133,6 +144,24 @@ class TaskSwitcherRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Task changes while collected, starting with a [TaskEvent.ListChanged] to cover anything missed
+     * before. Emits nothing and completes unless tasks come from a ShizukuPlus server with events.
+     */
+    fun taskEvents(): Flow<TaskEvent> = callbackFlow {
+        val client = selector.taskService() as? PlusTaskClient
+        val listener = PlusTaskListener { trySend(it) }
+        if (client == null ||
+            PlusTaskClient.FEATURE_TASK_EVENTS !in client.getSupportedFeatures() ||
+            !client.registerTaskStackCallback(listener)
+        ) {
+            close()
+            return@callbackFlow
+        }
+        send(TaskEvent.ListChanged)
+        awaitClose { client.unregisterTaskStackCallback(listener) }
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+
     /** Packages pinned by the user so swipe-to-dismiss and Clear all skip them. */
     fun getLockedPackages(): Set<String> = prefs.switcherLockedPackages.get()
         .split(",")
@@ -163,7 +192,9 @@ class TaskSwitcherRepository(private val context: Context) {
     suspend fun resolveCapabilities(): SwitcherCapabilities = withContext(Dispatchers.IO) {
         runCatching {
             val plusActivityAlive = runCatching { selector.plusActivityClient()?.isAlive == true }.getOrDefault(false)
-            val plusWindowAlive = runCatching { selector.plusWindowClient()?.isAlive == true }.getOrDefault(false)
+            val plusWindow = runCatching { selector.plusWindowClient()?.takeIf { it.isAlive } }.getOrNull()
+            // Null when the server can't say; then every action stays offered, as before
+            val windowFeatures = plusWindow?.getSupportedFeatures()
             val hasShell = runCatching { selector.shellExecutor() != null }.getOrDefault(false)
 
             val forceStop = when {
@@ -177,15 +208,19 @@ class TaskSwitcherRepository(private val context: Context) {
                 else -> PowerActionMode.Unavailable
             }
             val activityPlusOnly = if (plusActivityAlive) PowerActionMode.DirectPlus else PowerActionMode.Unavailable
-            val windowPlusOnly = if (plusWindowAlive) PowerActionMode.DirectPlus else PowerActionMode.Unavailable
+            fun windowAction(feature: String) = if (plusWindow != null && windowFeatures?.contains(feature) != false) {
+                PowerActionMode.DirectPlus
+            } else {
+                PowerActionMode.Unavailable
+            }
 
             SwitcherCapabilities(
                 forceStop = forceStop,
                 clearCache = clearCache,
                 cleanBackgroundRam = activityPlusOnly,
-                forceResizable = windowPlusOnly,
-                alwaysOnTop = windowPlusOnly,
-                openAsBubble = windowPlusOnly,
+                forceResizable = windowAction("force_resizable"),
+                alwaysOnTop = windowAction("always_on_top"),
+                openAsBubble = windowAction("bubble"),
             )
         }.getOrDefault(SwitcherCapabilities())
     }
@@ -260,7 +295,8 @@ class TaskSwitcherRepository(private val context: Context) {
         val result = service.getTaskThumbnail(taskId)
         val buffer = BundleCompat.getParcelable(result, UserService.KEY_BUFFER, HardwareBuffer::class.java)
             ?: return@withContext null
-        val bitmap = Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB))
+        // The bitmap keeps its own reference, so ours is closed right away
+        val bitmap = buffer.use { Bitmap.wrapHardwareBuffer(it, ColorSpace.get(ColorSpace.Named.SRGB)) }
             ?: return@withContext null
         // Windows that block screenshots come back solid black; the icon card reads better
         if (isBlank(bitmap)) null else bitmap.asImageBitmap()
@@ -280,8 +316,10 @@ class TaskSwitcherRepository(private val context: Context) {
         val result = service.getTaskThumbnail(taskId)
         val buffer = BundleCompat.getParcelable(result, UserService.KEY_BUFFER, HardwareBuffer::class.java)
             ?: return@withContext null
-        Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB))
-            ?.copy(Bitmap.Config.ARGB_8888, false)
+        buffer.use {
+            Bitmap.wrapHardwareBuffer(it, ColorSpace.get(ColorSpace.Named.SRGB))
+                ?.copy(Bitmap.Config.ARGB_8888, false)
+        }
     }
 
     /** Saves the task's snapshot to DCIM/Screenshots, where Samsung keeps screenshots. */
@@ -356,6 +394,11 @@ class TaskSwitcherRepository(private val context: Context) {
 
     /** Puts the task in the top half of split screen through SystemUI's WMShell command; the user then picks the other app. */
     suspend fun openSplit(taskId: Int): Boolean = withContext(Dispatchers.IO) {
+        val plus = selector.taskService() as? PlusTaskClient
+        if (plus?.startTaskInSplitScreen(taskId, SPLIT_SIDE_TOP) == true) {
+            Log.i(TAG, "split task $taskId via ShizukuPlus -> true")
+            return@withContext true
+        }
         val args = listOf("dumpsys", "activity", "service", "SystemUIService", "WMShell", "splitscreen", "moveToSideStage", "$taskId", "0")
         val result = selector.shellExecutor()?.exec(args)
         Log.i(TAG, "split task $taskId -> ${result?.success} ${result?.error.orEmpty()}")
@@ -397,6 +440,7 @@ class TaskSwitcherRepository(private val context: Context) {
     companion object {
         private const val TAG = "TaskSwitcherRepo"
         private const val MAX_TASKS = 30
+        private const val SPLIT_SIDE_TOP = 0
         private const val KEY_WINDOWING_MODE = "android.activity.windowingMode"
         private const val WINDOWING_MODE_FREEFORM = RecentTask.WINDOWING_MODE_FREEFORM
         private const val LENS_PACKAGE = "com.google.ar.lens"

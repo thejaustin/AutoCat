@@ -38,6 +38,27 @@ class PlusWindowClient private constructor(private val binder: IBinder) {
         writeInt(if (enabled) 1 else 0)
     }
 
+    /**
+     * The window features this device has: "force_resizable", "bubble", "always_on_top" and others.
+     * Null on servers that can't tell.
+     */
+    fun getSupportedFeatures(): Set<String>? {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DESCRIPTOR)
+            if (!binder.transact(TX_GET_SUPPORTED_FEATURES, data, reply, 0)) return null
+            reply.readException()
+            reply.createStringArrayList()?.toSet()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Couldn't read window features", e)
+            null
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
     private inline fun callVoid(code: Int, write: Parcel.() -> Unit): Boolean {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
@@ -68,6 +89,7 @@ class PlusWindowClient private constructor(private val binder: IBinder) {
         private const val TX_FORCE_RESIZABLE = IBinder.FIRST_CALL_TRANSACTION + 0
         private const val TX_SET_AS_BUBBLE = IBinder.FIRST_CALL_TRANSACTION + 2
         private const val TX_SET_ALWAYS_ON_TOP = IBinder.FIRST_CALL_TRANSACTION + 4
+        private const val TX_GET_SUPPORTED_FEATURES = IBinder.FIRST_CALL_TRANSACTION + 9
 
         private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_.]+$")
 

@@ -89,6 +89,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -114,7 +115,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import app.lawnchair.backend.TaskEvent
 import app.lawnchair.preferences.PreferenceManager
 import app.lawnchair.ui.preferences.PreferenceActivity
 import app.lawnchair.ui.theme.AutoCatTheme
@@ -122,6 +127,7 @@ import com.android.launcher3.R
 import com.google.accompanist.drawablepainter.rememberDrawablePainter
 import kotlin.math.abs
 import kotlin.math.sign
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -343,6 +349,9 @@ private fun TaskSwitcherScreen(
             }
         }
     }
+    // Cards swiped or cleared here, so a reload can't bring one back while it is being removed
+    val dismissedTaskIds = remember { mutableSetOf<Int>() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val entry = remember { Animatable(0f) }
     val entrySpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     LaunchedEffect(Unit) { entry.animateTo(1f, entrySpec) }
@@ -373,6 +382,42 @@ private fun TaskSwitcherScreen(
         }
         tasks.addAll(loaded.orEmpty())
         loading = false
+
+        // Live updates, on ShizukuPlus servers that report task changes; otherwise this does nothing
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var reload: Job? = null
+            repository.taskEvents().collect { event ->
+                when (event) {
+                    is TaskEvent.SnapshotChanged -> {
+                        val index = tasks.indexOfFirst { it.taskId == event.taskId }
+                        if (index >= 0) {
+                            tasks[index] = tasks[index].copy(snapshotVersion = tasks[index].snapshotVersion + 1)
+                        }
+                    }
+
+                    // Changes come in bursts, so reload once they settle
+                    TaskEvent.ListChanged -> {
+                        reload?.cancel()
+                        reload = launch {
+                            delay(EVENT_SETTLE_MS)
+                            val latest = repository.loadTasks() ?: return@launch
+                            val shown = tasks.associateBy { it.taskId }
+                            val merged = latest.filterNot { it.taskId in dismissedTaskIds }.map { task ->
+                                shown[task.taskId]?.takeIf {
+                                    it.component == task.component && it.windowingMode == task.windowingMode
+                                } ?: task
+                            }
+                            if (merged != tasks.toList()) {
+                                Snapshot.withMutableSnapshot {
+                                    tasks.clear()
+                                    tasks.addAll(merged)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val clearAll: () -> Unit = {
@@ -383,6 +428,7 @@ private fun TaskSwitcherScreen(
         } else {
             val removeSet = toRemove.toSet()
             tasks.removeAll(removeSet)
+            dismissedTaskIds.addAll(toRemove.map { it.taskId })
             scope.launch {
                 toRemove.forEach { repository.remove(it.taskId) }
                 if (hasLockedRemaining) {
@@ -567,7 +613,9 @@ private fun TaskSwitcherScreen(
                         }
                     }
                     val remove: (RecentTask) -> Unit = { task ->
-                        tasks.remove(task)
+                        // By id: a new snapshot replaces the object the card was built with
+                        tasks.removeAll { it.taskId == task.taskId }
+                        dismissedTaskIds.add(task.taskId)
                         scope.launch { repository.remove(task.taskId) }
                     }
                     val windowMode: (RecentTask, WindowMode) -> Unit = { task, mode ->
@@ -1469,11 +1517,13 @@ private fun HyperOsTaskCard(
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
     }
-    val thumbnail by produceState(initialValue = null as ImageBitmap?, task.taskId) {
-        value = repository.loadThumbnail(task.taskId) ?: run {
+    val thumbnail by produceState(initialValue = null as ImageBitmap?, task.taskId, task.snapshotVersion) {
+        val loaded = repository.loadThumbnail(task.taskId) ?: run {
             delay(700)
             repository.loadThumbnail(task.taskId)
         }
+        // A failed refresh keeps the picture already shown
+        if (loaded != null || task.snapshotVersion == 0) value = loaded
     }
     val headerIconSize = when (visualStyle.cardSize) {
         "compact" -> 18.dp
@@ -2631,6 +2681,7 @@ private fun SetupMessage(
 
 private const val LOAD_RETRIES = 3
 private const val LOAD_RETRY_DELAY_MS = 700L
+private const val EVENT_SETTLE_MS = 300L
 
 // Phones are tall; most snapshots are about this shape
 // Cards narrower than this show just the app icon above them

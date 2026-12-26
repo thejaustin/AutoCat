@@ -1,5 +1,6 @@
 package app.lawnchair.backend
 
+import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Parcel
@@ -22,6 +23,32 @@ class UserServiceTaskOps(private val service: IUserService) : TaskOps {
     override fun getTaskThumbnail(taskId: Int): Bundle = service.getTaskThumbnail(taskId)
     override fun startTaskFromRecents(taskId: Int, options: Bundle?): Boolean = service.startTaskFromRecents(taskId, options)
     override fun removeTask(taskId: Int): Boolean = service.removeTask(taskId)
+}
+
+/** A change to the recent tasks, as reported by ShizukuPlus. */
+sealed interface TaskEvent {
+    /** The list may differ now; read it again. */
+    data object ListChanged : TaskEvent
+
+    data class SnapshotChanged(val taskId: Int) : TaskEvent
+}
+
+/** Receiving end of `af.shizuku.server.ITaskStackCallback`, a oneway interface with explicit ids 1 to 4. */
+class PlusTaskListener(private val onEvent: (TaskEvent) -> Unit) : Binder() {
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        if (code !in TX_STACK_CHANGED..TX_SNAPSHOT_CHANGED) return super.onTransact(code, data, reply, flags)
+        data.enforceInterface(DESCRIPTOR)
+        onEvent(if (code == TX_SNAPSHOT_CHANGED) TaskEvent.SnapshotChanged(data.readInt()) else TaskEvent.ListChanged)
+        return true
+    }
+
+    private companion object {
+        const val DESCRIPTOR = "af.shizuku.server.ITaskStackCallback"
+
+        // 1: onTaskStackChanged, 2: onTaskMovedToFront, 3: onTaskRemoved, 4: onTaskSnapshotChanged
+        const val TX_STACK_CHANGED = IBinder.FIRST_CALL_TRANSACTION + 1
+        const val TX_SNAPSHOT_CHANGED = IBinder.FIRST_CALL_TRANSACTION + 4
+    }
 }
 
 /**
@@ -63,6 +90,31 @@ class PlusTaskClient private constructor(private val binder: IBinder) : TaskOps 
 
     override fun removeTask(taskId: Int): Boolean = callBoolean(TX_REMOVE_TASK) { writeInt(taskId) }
 
+    /** The optional features that work on this device. Empty on older servers. */
+    fun getSupportedFeatures(): List<String> {
+        var result = emptyList<String>()
+        try {
+            transact(TX_GET_SUPPORTED_FEATURES, {}) { result = createStringArrayList().orEmpty() }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Couldn't read task features", e)
+        }
+        return result
+    }
+
+    fun registerTaskStackCallback(listener: PlusTaskListener): Boolean = callBoolean(TX_REGISTER_TASK_STACK_CALLBACK) {
+        writeStrongBinder(listener)
+    }
+
+    fun unregisterTaskStackCallback(listener: PlusTaskListener): Boolean = callBoolean(TX_UNREGISTER_TASK_STACK_CALLBACK) {
+        writeStrongBinder(listener)
+    }
+
+    /** False on older servers and on devices where the server has no way to do it. */
+    fun startTaskInSplitScreen(taskId: Int, side: Int): Boolean = callBoolean(TX_START_TASK_IN_SPLIT_SCREEN) {
+        writeInt(taskId)
+        writeInt(side)
+    }
+
     /** True when the server answers with a real result rather than an empty failure bundle. */
     fun probe(): Boolean = getRecentTasks(1, 0).containsKey(KEY_TASK_IDS)
 
@@ -72,7 +124,8 @@ class PlusTaskClient private constructor(private val binder: IBinder) : TaskOps 
         try {
             data.writeInterfaceToken(DESCRIPTOR)
             data.write()
-            binder.transact(code, data, reply, 0)
+            // False for a call this server doesn't have yet
+            if (!binder.transact(code, data, reply, 0)) return
             reply.readException()
             reply.read()
         } finally {
@@ -112,6 +165,8 @@ class PlusTaskClient private constructor(private val binder: IBinder) : TaskOps 
     }
 
     companion object {
+        const val FEATURE_TASK_EVENTS = "task_events"
+        const val FEATURE_SPLIT_SCREEN = "split_screen"
         private const val TAG = "PlusTaskClient"
         private const val DESCRIPTOR = "af.shizuku.server.ITaskManagerPlus"
         private const val SHIZUKU_DESCRIPTOR = "moe.shizuku.server.IShizukuService"
@@ -122,6 +177,10 @@ class PlusTaskClient private constructor(private val binder: IBinder) : TaskOps 
         private const val TX_GET_TASK_THUMBNAIL = IBinder.FIRST_CALL_TRANSACTION + 1
         private const val TX_START_TASK_FROM_RECENTS = IBinder.FIRST_CALL_TRANSACTION + 2
         private const val TX_REMOVE_TASK = IBinder.FIRST_CALL_TRANSACTION + 3
+        private const val TX_REGISTER_TASK_STACK_CALLBACK = IBinder.FIRST_CALL_TRANSACTION + 5
+        private const val TX_UNREGISTER_TASK_STACK_CALLBACK = IBinder.FIRST_CALL_TRANSACTION + 6
+        private const val TX_START_TASK_IN_SPLIT_SCREEN = IBinder.FIRST_CALL_TRANSACTION + 7
+        private const val TX_GET_SUPPORTED_FEATURES = IBinder.FIRST_CALL_TRANSACTION + 8
         private const val KEY_TASK_IDS = "taskIds"
 
         /** Asks the Shizuku server for its Plus task binder. Null when stock, disabled or on any failure. */
